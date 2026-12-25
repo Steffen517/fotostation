@@ -229,6 +229,16 @@ class Transport:
         values.SetStringValue(_key(_MTP, 1006), context)
         return self._response(self._send(values, device))
 
+    @staticmethod
+    def _total(result) -> int:
+        """Je nach Treiber als 64- oder 32-Bit-Wert."""
+        try:
+            large = c_ulonglong(0)
+            result.GetUnsignedLargeIntegerValue(_key(_MTP, 1007), byref(large))
+            return large.value
+        except comtypes.COMError:
+            return _get_u4(result, _MTP, 1007)
+
     # ---------- Befehle ----------
     def run(self, op, params=()):
         """Befehl ohne Daten: (Antwortcode, Antwortparameter)."""
@@ -249,10 +259,10 @@ class Transport:
             data = bytearray()
             code = 0x2001
             try:
-                total = c_ulonglong(0)
-                result.GetUnsignedLargeIntegerValue(_key(_MTP, 1007), byref(total))
-                while len(data) < total.value:
-                    size = min(total.value - len(data), 1 << 20)
+                total = self._total(result)
+                unknown = total == 0xFFFFFFFF  # Größe unbekannt: bis zum kurzen Block lesen
+                while len(data) < total:
+                    size = min(total - len(data), 1 << 20)
                     values = self._command(15)
                     values.SetStringValue(_key(_MTP, 1006), context)
                     _set_u4(values, _MTP, 1008, size)
@@ -264,8 +274,10 @@ class Transport:
                     got = min(_get_u4(answer, _MTP, 1009), length.value)
                     data += string_at(pointer, got)
                     _free(pointer)
-                    if not got:
+                    if not got or (unknown and got < size):
                         break
+                if not unknown and len(data) < total:
+                    raise OSError(f"Übertragung unvollständig ({len(data)} von {total} Byte)")
             finally:
                 if not detached:
                     code = self._end(context)[0]  # immer abschließen

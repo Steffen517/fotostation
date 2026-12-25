@@ -103,6 +103,7 @@ class Session:
         self.values: dict[int, int] = {}
         self.allowed: dict[int, list[int]] = {}
         self.objects: list[tuple[int, str]] = []
+        self.in_viewfinder = False
         self.live = False
         self.live_before = 0
         self.dest_before = None
@@ -187,75 +188,102 @@ class Session:
             time.sleep(0.05)
 
     def frame(self) -> bytes | None:
-        if not self.live:
+        self.events()
+        # auch neu einschalten, wenn die Kamera das Live-Bild selbst beendet hat
+        if not self.live or not self.values.get(P_EVF_OUT, 0) & 2:
             try:
-                self.set_prop(P_EVF_MODE, 1)
+                self.set_prop(P_EVF_MODE, 1, wait=1)
             except CameraError:
                 pass
-            self.live_before = self.values.get(P_EVF_OUT, 0)
-            self.set_prop(P_EVF_OUT, 2)
+            if not self.live:
+                self.live_before = self.values.get(P_EVF_OUT, 0) & ~2
+            self.set_prop(P_EVF_OUT, 2, wait=1)
             self.live = True
-        self.events()
-        if time.monotonic() - self.last_keep > 10:
-            self.last_keep = time.monotonic()
-            self.run(KEEP_ON)
+        self.keep_on()
         kw = {"detached": True} if self.detached_live else {}
+        self.in_viewfinder = True
         code, data = self.read(VIEWFINDER, 0x00200000, 0, 0, **kw)
+        self.in_viewfinder = False
         if code not in (OK, NOT_READY, BUSY):
             raise CameraError(f"Kein Live-Bild (Code {code:04X}).")
         return viewfinder_jpeg(data)
+
+    def keep_on(self) -> None:
+        if time.monotonic() - self.last_keep > 10:
+            self.last_keep = time.monotonic()
+            self.run(KEEP_ON)
 
     def stop_live(self) -> None:
         if self.live:
             self.live = False
             self.set_prop(P_EVF_OUT, self.live_before, wait=2)
 
-    def download(self, folder: Path, wait_more=True) -> tuple[Path | None, bool]:
-        """Alle angekündigten Bilder holen und freigeben: (JPEG, kam etwas?)."""
-        best = b""
-        any_object = False
+    def _fetch(self, handle: int) -> bytes:
+        for _ in range(3):
+            code, data = self.read(GET_OBJECT, handle)
+            if code != OK or not data:
+                code, data = self.read(GET_OBJECT_STD, handle)
+            if code == OK and data:
+                return data
+            time.sleep(0.3)
+        return b""
+
+    def download(self, folder: Path, wait_more=True) -> tuple[list[Path], bool]:
+        """Alle angekündigten Bilder speichern und erst dann freigeben.
+
+        Liefert die JPEG-Dateien und ob überhaupt etwas angekündigt war.
+        """
+        saved: list[Path] = []
+        any_object = failed = False
         last = time.monotonic()
         while self.objects or (wait_more and any_object and time.monotonic() - last < 0.8):
             if not self.objects:
                 time.sleep(0.05)
                 self.events()
                 continue
-            handle, _ = self.objects.pop(0)
+            handle, name = self.objects[0]
             any_object = True
-            try:
-                code, data = self.read(GET_OBJECT, handle)
-                if code != OK or not data:
-                    code, data = self.read(GET_OBJECT_STD, handle)
-                if data[:2] == b"\xff\xd8" and len(data) > len(best):
-                    best = data
-            finally:
-                self.run(TRANSFER_DONE, handle)  # sonst blockiert die Kamera
+            data = self._fetch(handle)
+            if data:
+                jpeg = data[:2] == b"\xff\xd8"
+                suffix = ".jpg" if jpeg else (Path(name).suffix.lower() or ".cr2")
+                folder.mkdir(parents=True, exist_ok=True)
+                target = folder / f"eos_{datetime.now():%Y%m%d_%H%M%S_%f}{suffix}"
+                target.write_bytes(data)
+                if jpeg:
+                    saved.append(target)
+            else:
+                failed = True
+            self.objects.pop(0)
+            self.run(TRANSFER_DONE, handle)  # sonst blockiert die Kamera
             last = time.monotonic()
-        if not best:
-            return None, any_object
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"eos_{datetime.now():%Y%m%d_%H%M%S_%f}.jpg"
-        target.write_bytes(best)
-        return target, True
+        if failed and not saved:
+            raise CameraError("Das Bild konnte nicht von der Kamera geladen werden. Bitte noch einmal.")
+        return saved, any_object
 
     def _press(self, *steps) -> None:
         on = []
         try:
             for stage, no_af in steps:
                 on.append(stage)
-                code, _ = self.run(RELEASE_ON, stage, no_af)
+                end = time.monotonic() + 3
+                while True:
+                    code, _ = self.run(RELEASE_ON, stage, no_af)
+                    if code != BUSY or time.monotonic() > end:
+                        break
+                    time.sleep(0.2)
+                    self.events()
                 if code != OK:
                     raise CameraError(f"Die Kamera löst nicht aus (Code {code:04X}).")
         finally:
             for stage in reversed(on):
                 self.run(RELEASE_OFF, stage)  # nie gedrückt lassen
 
-    def capture(self, folder: Path) -> Path:
+    def capture(self, folder: Path) -> list[Path]:
+        """Auslösen. Das erste Element ist das neue Foto, weitere kamen nebenbei an."""
         self.run(AF_CANCEL)
         self.drain()
-        for handle, _ in self.objects:
-            self.run(TRANSFER_DONE, handle)
-        self.objects.clear()
+        earlier, _ = self.download(folder, wait_more=False)  # vorher an der Kamera ausgelöst
 
         def release():
             end = time.monotonic() + 5
@@ -277,24 +305,28 @@ class Session:
         elif answer and answer[0] == 1:  # nicht scharf: trotzdem auslösen
             self.log("Kein Fokus, löse ohne Autofokus aus")
             self._press((3, 1))
+        elif answer and answer[0]:
+            raise CameraError(f"Die Kamera löst nicht aus (Antwort {answer[0]:X}). "
+                              "Speicher, Objektiv und Akku prüfen.")
         end = time.monotonic() + 30
         while not self.objects and time.monotonic() < end:
             self.events()
             if not self.objects:
                 time.sleep(0.05)
-        path, any_object = self.download(folder)
-        if path:
-            return path
+        paths, any_object = self.download(folder)
+        if paths:
+            return paths + earlier
         if any_object:
             raise CameraError("Bitte die Kamera auf JPEG stellen (es kam nur eine RAW-Datei).")
         raise CameraError("Nach dem Auslösen ist kein Bild angekommen.")
 
-    def close(self) -> None:
-        steps = [self.stop_live]
-        steps += [lambda h=h: self.run(TRANSFER_DONE, h) for h, _ in self.objects]
-        if self.dest_before is not None:
+    def close(self, lost=False) -> None:
+        steps = [] if lost else [self.stop_live]
+        if self.dest_before is not None and not lost:
             steps.append(lambda: self.set_prop(P_DEST, self.dest_before, wait=1))
-        steps += [lambda: self.run(EVENT_MODE, 0), lambda: self.run(REMOTE_MODE, 0), self.t.close]
+        if not lost:
+            steps += [lambda: self.run(EVENT_MODE, 0), lambda: self.run(REMOTE_MODE, 0)]
+        steps.append(self.t.close)
         for step in steps:
             try:
                 step()
@@ -306,6 +338,8 @@ class Worker:
     """Ein Thread, der nacheinander alle Kamera-Aufträge ausführt."""
 
     def __init__(self, init):
+        self.session: Session | None = None  # gehört allein diesem Thread
+        self.abandoned = False
         self.jobs: queue.Queue = queue.Queue()
         self.thread = threading.Thread(target=self._loop, args=(init,), daemon=True)
         self.thread.start()
@@ -359,103 +393,135 @@ class EosCamera:
         self.problem = ""
         self.incoming: list[Path] = []  # an der Kamera ausgelöste Bilder
         self.detached_live = False
-        self._session: Session | None = None
+        self.closed = False
         self._retry_at = 0.0
         self._worker: Worker | None = None
         self._guard = threading.Lock()
 
     # ---------- Kamera-Thread ----------
-    def _call(self, fn, timeout=20, on_timeout=None):
+    def _call(self, fn, timeout=20):
+        """fn(worker) im Kamera-Thread ausführen."""
         with self._guard:
+            if self.closed:
+                raise CameraError("Die Kamera wurde getrennt.")
             if self._worker is None:
                 self._worker = Worker(_init_com)
             worker = self._worker
+            future = worker.submit(lambda: fn(worker))
         try:
-            return worker.submit(fn).result(timeout)
+            return future.result(timeout)
         except FutureTimeout:
             self.log("Zeitüberschreitung: Kamera antwortet nicht")
-            with self._guard:
-                if self._worker is worker:
-                    self._worker, self._session = None, None
-            if on_timeout:
-                on_timeout()
+            if worker.session and worker.session.in_viewfinder:
+                self.detached_live = True  # Ausweichweg für das Live-Bild
+            self._abandon(worker)
             self.problem = "Die Kamera antwortet nicht. Bitte aus- und wieder einschalten."
             raise CameraError(self.problem) from None
 
-    def _use(self, fn):
-        """Im Kamera-Thread: verbinden, ausführen, bei Störungen trennen."""
-        if self._session is None:
-            if time.monotonic() < self._retry_at:
-                raise CameraError(self.problem or "Keine Kamera verbunden.")
-            self._retry_at = time.monotonic() + 2
-            session = None
+    def _abandon(self, worker) -> None:
+        """Thread aufgeben: er räumt selbst auf, sobald er wieder frei ist."""
+        with self._guard:
+            worker.abandoned = True
+            if self._worker is worker:
+                self._worker = None
+        worker.submit(lambda: self._disconnect(worker))
+        worker.jobs.put(None)
+
+    def _disconnect(self, worker) -> None:
+        session, worker.session = worker.session, None
+        if session:
             try:
-                if sys.platform != "win32" and self.factory is _windows_transport:
-                    raise CameraError("Die direkte Kamerasteuerung gibt es nur unter Windows.")
-                transport = self.factory()
-                if transport is None:
-                    raise CameraError("Keine Kamera gefunden. USB-Kabel prüfen und Kamera einschalten.")
-                session = Session(transport, self.log, self.detached_live)
-                session.start()
-            except CameraError as e:
-                if session:
-                    session.close()
-                self.problem = str(e)
-                raise
+                self.incoming += session.download(self.folder, wait_more=False)[0]
             except Exception as e:
-                self.log(f"Verbinden fehlgeschlagen: {e!r}")
-                if session:
-                    session.close()
-                self.problem = f"Kamera-Verbindung fehlgeschlagen: {e}"
-                raise CameraError(self.problem) from e
-            self._session = session
-            self.log("Kamera verbunden")
-        try:
-            result = fn(self._session)
-        except CameraError:
-            raise  # Kamera antwortet, lehnt nur ab
-        except Exception as e:
-            self.log(f"Verbindung verloren: {e!r}")
-            session, self._session = self._session, None
+                self.log(f"Beim Trennen: {e}")
             session.close()
-            self.problem = "Verbindung zur Kamera verloren. USB-Kabel und Akku prüfen."
+
+    def _connect(self, worker) -> Session:
+        if worker.session:
+            return worker.session
+        if time.monotonic() < self._retry_at:
+            raise CameraError(self.problem or "Keine Kamera verbunden.")
+        self._retry_at = time.monotonic() + 2
+        session = None
+        try:
+            if sys.platform != "win32" and self.factory is _windows_transport:
+                raise CameraError("Die direkte Kamerasteuerung gibt es nur unter Windows.")
+            transport = self.factory()
+            if transport is None:
+                raise CameraError("Keine Kamera gefunden. USB-Kabel prüfen und Kamera einschalten.")
+            session = Session(transport, self.log, self.detached_live)
+            session.start()
+        except Exception as e:
+            self.log(f"Verbinden fehlgeschlagen: {e!r}")
+            if session:
+                session.close()
+            self.problem = (str(e) if isinstance(e, CameraError)
+                            else f"Kamera-Verbindung fehlgeschlagen: {e}")
             raise CameraError(self.problem) from e
-        self.problem = ""
-        return result
+        worker.session = session
+        self.log("Kamera verbunden")
+        return session
+
+    def _use(self, fn, timeout=20):
+        """Verbinden (mit eigener, langer Frist), ausführen, bei Störungen trennen."""
+        self._call(self._connect, 30)
+
+        def work(worker):
+            session = self._connect(worker)
+            try:
+                result = fn(session)
+            except CameraError:
+                raise  # Kamera antwortet, lehnt nur ab
+            except Exception as e:
+                self.log(f"Verbindung verloren: {e!r}")
+                worker.session = None
+                session.close(lost=True)
+                self.problem = "Verbindung zur Kamera verloren. USB-Kabel und Akku prüfen."
+                raise CameraError(self.problem) from e
+            self.problem = ""
+            return result
+
+        return self._call(work, timeout)
 
     # ---------- Schnittstelle zum Programm ----------
     def status(self) -> str:
         try:
-            self._call(lambda: self._use(lambda s: None))
+            self._call(self._connect, 30)
         except CameraError:
             return "Keine EOS verbunden"
         return "EOS verbunden"
 
     def live_frame(self) -> bytes | None:
-        def work():
-            def frame(s):
-                data = s.frame()
-                if s.objects:  # Auslöser an der Kamera gedrückt
-                    path, _ = s.download(self.folder)
-                    if path:
-                        self.incoming.append(path)
-                return data
-            return self._use(frame)
-
-        def use_fallback():
-            self.detached_live = True
+        def frame(s):
+            data = s.frame()
+            if s.objects:  # Auslöser an der Kamera gedrückt
+                self.incoming += s.download(self.folder)[0]
+            return data
 
         try:
-            return self._call(work, 8, use_fallback)
+            return self._use(frame, 10)
         except CameraError as e:
             self.problem = str(e)
             return None
 
-    def stop_live(self) -> None:
-        if self._session is None:
-            return
+    def idle(self) -> None:
+        """Außerhalb des Live-Bilds: Kamera wach halten, ihre Bilder abholen."""
+        def work(worker):
+            session = worker.session
+            if session:
+                session.keep_on()
+                session.events()
+                if session.objects:
+                    self.incoming += session.download(self.folder)[0]
+
         try:
-            self._call(lambda: self._session and self._session.stop_live(), 5)
+            self._call(work)
+        except Exception as e:
+            self.log(f"Wachhalten: {e}")
+
+    def stop_live(self) -> None:
+        try:
+            self._call(lambda w: w.session and w.session.stop_live(), 10)
         except Exception as e:
             self.log(f"Live-Bild beenden: {e}")
 
@@ -463,11 +529,16 @@ class EosCamera:
         return self.incoming.pop(0) if self.incoming else None
 
     def capture(self) -> Path:
-        def work():
-            self._retry_at = 0
-            return self._use(lambda s: s.capture(self.folder))
+        def shoot(s):
+            paths = s.capture(self.folder)
+            self.incoming += paths[1:]
+            worker = self._worker
+            if worker is None or worker.session is not s:  # niemand wartet mehr
+                self.incoming.append(paths[0])
+            return paths[0]
 
-        return self._call(work, 60)
+        self._retry_at = 0
+        return self._use(shoot, 60)
 
     def options(self, what: str) -> list[str]:
         def get(s):
@@ -479,7 +550,7 @@ class EosCamera:
                 return [ev_text(v) for v in allowed]
             return [name for name, code in ISO.items() if code in allowed]
 
-        return self._call(lambda: self._use(get))
+        return self._use(get)
 
     def set_value(self, what: str, value: str) -> None:
         def put(s):
@@ -491,28 +562,26 @@ class EosCamera:
             if prop == P_ISO:
                 code = ISO[value]
             else:
-                code = next(v for v in allowed or [] if ev_text(v) == value)
+                code = next((v for v in allowed or [] if ev_text(v) == value), None)
+                if code is None:
+                    raise CameraError(DIAL_HINT)
             if allowed and code not in allowed:
                 raise CameraError(f"ISO {value} ist bei dieser Kameraeinstellung nicht möglich.")
             s.set_prop(prop, code)
 
-        self._call(lambda: self._use(put))
+        self._use(put)
 
     def close(self) -> None:
         with self._guard:
             worker = self._worker
-        if worker is None:
-            return
-
-        def work():
-            session, self._session = self._session, None
-            if session:
-                session.close()
-
-        try:
-            self._call(work, 4)
-        except Exception as e:
-            self.log(f"Beim Beenden: {e}")
-        worker.jobs.put(None)
-        with self._guard:
+            if self.closed or worker is None:
+                self.closed = True
+                return
+            self.closed = True
             self._worker = None
+            future = worker.submit(lambda: self._disconnect(worker))
+            worker.jobs.put(None)
+        try:
+            future.result(4)
+        except Exception as e:
+            self.log(f"Beim Beenden: {e!r}")

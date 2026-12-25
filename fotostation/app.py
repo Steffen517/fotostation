@@ -64,7 +64,8 @@ class Window(QMainWindow):
         self.retry = QTimer(self, interval=60_000, timeout=self.send_outbox)
         self.live_busy = False
         self.shown_problem = ""
-        for t in (self.live, self.watch, self.retry):
+        self.idle = QTimer(self, interval=10_000, timeout=self._idle_tick)
+        for t in (self.live, self.watch, self.retry, self.idle):
             t.start()
         QApplication.instance().installEventFilter(self)
         self._apply_settings()
@@ -332,11 +333,14 @@ class Window(QMainWindow):
             if not mail.save_password(user, password):
                 QMessageBox.warning(self, "Passwort", "Das Passwort konnte nicht dauerhaft gespeichert "
                                     "werden und gilt nur bis zum Beenden.")
-        if (old.camera, old.watch_folder, old.digicam_url, old.archive_folder) != (
-                self.settings.camera, self.settings.watch_folder, self.settings.digicam_url,
-                self.settings.archive_folder):
-            self._release_camera(self.camera)
+        def source(s):  # nur was die Bildquelle wirklich betrifft
+            extra = {"ordner": (s.watch_folder, s.archive_folder), "digicam": s.digicam_url}
+            return s.camera, extra.get(s.camera)
+
+        if source(old) != source(self.settings):
+            previous = self.camera
             self.camera = camera.create_camera(self.settings)
+            run_bg(lambda: self._release_camera(previous))
         self._apply_settings()
         self._check_output()
 
@@ -372,6 +376,10 @@ class Window(QMainWindow):
                 self._update_status()
 
         run_bg(cam.live_frame, show, lambda _: setattr(self, "live_busy", False))
+
+    def _idle_tick(self):
+        if hasattr(self.camera, "idle") and not self.busy and self.stack.currentIndex() != 0:
+            run_bg(self.camera.idle, None, lambda _: None)
 
     def _watch_tick(self):
         if hasattr(self.camera, "poll") and not self.busy and self.stack.currentIndex() in (0, 3):
@@ -741,6 +749,9 @@ class Window(QMainWindow):
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event):
+        self.live.stop()
+        self.idle.stop()
+        self.hide()  # das Trennen der Kamera kann ein paar Sekunden dauern
         self._release_camera(self.camera)
         super().closeEvent(event)
 

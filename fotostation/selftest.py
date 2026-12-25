@@ -25,10 +25,7 @@ def run(report: str) -> int:
                 from win32ctypes.pywin32 import win32cred
                 assert win32cred.CRED_TYPE_GENERIC
                 from . import wpd
-                try:
-                    lines.append(wpd.check())
-                except Exception:
-                    lines.append("WARNUNG Kamera-Schnittstelle:\n" + traceback.format_exc())
+                lines.append(wpd.check())
             app = QApplication.instance() or QApplication(sys.argv[:1])
             app.setStyleSheet(STYLE)
             core.save_settings(core.Settings(archive_folder=str(Path(folder) / "fotos"),
