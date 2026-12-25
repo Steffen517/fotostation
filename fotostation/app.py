@@ -63,6 +63,7 @@ class Window(QMainWindow):
         self.watch = QTimer(self, interval=1000, timeout=self._watch_tick)
         self.retry = QTimer(self, interval=60_000, timeout=self.send_outbox)
         self.live_busy = False
+        self.shown_problem = ""
         for t in (self.live, self.watch, self.retry):
             t.start()
         QApplication.instance().installEventFilter(self)
@@ -273,7 +274,7 @@ class Window(QMainWindow):
         self.countdown.stop() if hasattr(self, "countdown") else None
         self.view.overlay = ""
         self.shoot_button.setEnabled(self.camera.has_shutter and not self.busy)
-        if index != 0 and isinstance(self.camera, camera.DigiCamControl) and not self.busy:
+        if index != 0 and hasattr(self.camera, "stop_live") and not self.busy:
             run_bg(self.camera.stop_live)
         if index == 2:
             self.result = core.cut(self.photo, self.crop_view.crop)
@@ -299,6 +300,7 @@ class Window(QMainWindow):
         self.shoot_button.setEnabled(self.camera.has_shutter)
         self.view.set_image(None)
         self.view.message = ""
+        self.shown_problem = ""
         if not self.camera.has_shutter:
             self.view.message = ("Bitte an der Kamera auslösen. Neue Bilder im überwachten "
                                  "Ordner werden automatisch übernommen.")
@@ -333,13 +335,18 @@ class Window(QMainWindow):
         if (old.camera, old.watch_folder, old.digicam_url, old.archive_folder) != (
                 self.settings.camera, self.settings.watch_folder, self.settings.digicam_url,
                 self.settings.archive_folder):
-            if isinstance(self.camera, camera.DigiCamControl):
-                run_bg(self.camera.stop_live)
+            self._release_camera(self.camera)
             self.camera = camera.create_camera(self.settings)
         self._apply_settings()
         self._check_output()
 
     # ---------- Kamera ----------
+    def _release_camera(self, cam):
+        if hasattr(cam, "close"):
+            cam.close()
+        elif hasattr(cam, "stop_live"):
+            cam.stop_live()
+
     def _live_tick(self):
         if self.live_busy or self.busy or self.stack.currentIndex() != 0 or not self.camera.has_shutter:
             return
@@ -348,15 +355,26 @@ class Window(QMainWindow):
 
         def show(data):
             self.live_busy = False
-            if data and cam is self.camera:
+            if cam is not self.camera:
+                return
+            if data:
                 image = QImage.fromData(data)
                 if not image.isNull():
+                    self.view.message = ""
                     self.view.set_image(image)
+            problem = getattr(cam, "problem", None)
+            if problem is not None and problem != self.shown_problem:
+                self.shown_problem = problem
+                if problem:
+                    self.view.set_image(None)
+                self.view.message = problem
+                self.view.update()
+                self._update_status()
 
         run_bg(cam.live_frame, show, lambda _: setattr(self, "live_busy", False))
 
     def _watch_tick(self):
-        if isinstance(self.camera, camera.FolderCamera) and self.stack.currentIndex() in (0, 3):
+        if hasattr(self.camera, "poll") and not self.busy and self.stack.currentIndex() in (0, 3):
             path = self.camera.poll()
             if path:
                 self.take(path)
@@ -723,8 +741,7 @@ class Window(QMainWindow):
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event):
-        if isinstance(self.camera, camera.DigiCamControl):
-            self.camera.stop_live()
+        self._release_camera(self.camera)
         super().closeEvent(event)
 
 

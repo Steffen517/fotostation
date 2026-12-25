@@ -45,7 +45,7 @@ class Settings:
     smtp_port: int = 587
     smtp_security: str = "starttls"  # starttls | ssl
     smtp_user: str = ""
-    camera: str = "test"  # test | ordner | digicam
+    camera: str = "test"  # test | eos | ordner | digicam
     watch_folder: str = ""
     digicam_url: str = "http://127.0.0.1:5513"
     archive_folder: str = ""

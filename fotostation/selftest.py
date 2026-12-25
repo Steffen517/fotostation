@@ -24,6 +24,11 @@ def run(report: str) -> int:
                 import keyring.backends.Windows  # noqa: F401  muss im Paket sein
                 from win32ctypes.pywin32 import win32cred
                 assert win32cred.CRED_TYPE_GENERIC
+                from . import wpd
+                try:
+                    lines.append(wpd.check())
+                except Exception:
+                    lines.append("WARNUNG Kamera-Schnittstelle:\n" + traceback.format_exc())
             app = QApplication.instance() or QApplication(sys.argv[:1])
             app.setStyleSheet(STYLE)
             core.save_settings(core.Settings(archive_folder=str(Path(folder) / "fotos"),
@@ -43,7 +48,7 @@ def run(report: str) -> int:
             assert not errors, errors
             from PySide6.QtCore import QThreadPool
             QThreadPool.globalInstance().waitForDone(20000)
-            lines.append("OK")
+            lines.insert(0, "OK")
             code = 0
         except BaseException:
             lines.append(traceback.format_exc())

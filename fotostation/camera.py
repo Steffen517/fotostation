@@ -1,4 +1,4 @@
-"""Bildquellen: Testmodus, überwachter Ordner, digiCamControl."""
+"""Bildquellen: Testmodus, EOS direkt (eos.py), überwachter Ordner, digiCamControl."""
 from __future__ import annotations
 
 import threading
@@ -209,6 +209,9 @@ def parse_ev(text: str) -> float | None:
 
 
 def create_camera(settings):
+    if settings.camera == "eos":
+        from .eos import EosCamera
+        return EosCamera()
     if settings.camera == "ordner":
         return FolderCamera(settings.watch_folder, [settings.archive_path(), data_dir()])
     if settings.camera == "digicam":

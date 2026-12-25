@@ -35,13 +35,21 @@ FOTOSTATION - Anleitung
      Streifen, den Wert "Randlos vergrößern um" anpassen.
 
 5. Kamera (Canon EOS 600D)
-   Weg A - digiCamControl (mit Live-Bild und Auslösen am PC):
+   Weg A - direkt über USB (empfohlen, kein Zusatzprogramm):
+     - Kamera per USB direkt am PC anschließen (ohne Hub), einschalten.
+     - Wahlrad auf P, Av, Tv oder M (nur dann gehen ISO und Belichtung).
+     - Qualität auf JPEG stellen.
+     - EOS Utility, digiCamControl und EOS Webcam Utility schließen.
+     - In der Fotostation: Bildquelle "EOS 600D direkt über USB".
+     - Die Fotos gehen an den PC, nicht auf die Speicherkarte.
+     - Klappt etwas nicht: die Datei %LOCALAPPDATA%\Fotostation\kamera.log
+       weitergeben. Darin stehen nur die Kamera-Befehle und Dateinamen.
+   Weg B - digiCamControl:
      - digiCamControl von https://digicamcontrol.com installieren.
-     - Dort in den Einstellungen den Webserver einschalten und neu starten.
-     - Kamera per USB anschließen, auf JPEG stellen, EOS Utility schließen.
+     - Dort den Webserver einschalten und neu starten.
      - In der Fotostation: Bildquelle "EOS 600D über digiCamControl".
      - Den Webserver (Port 5513) nicht in der Firewall freigeben.
-   Weg B - Ordner überwachen:
+   Weg C - Ordner überwachen:
      - EOS Utility speichert die Fotos in einen Ordner, an der Kamera wird
        ausgelöst. In der Fotostation diesen Ordner wählen.
 

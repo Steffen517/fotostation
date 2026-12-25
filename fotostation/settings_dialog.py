@@ -71,10 +71,13 @@ class SettingsDialog(QDialog):
         form.addRow("", self.test_mode)
         self.camera = QComboBox()
         self.camera.addItem("Testbilder (ohne Kamera)", "test")
+        self.camera.addItem("EOS 600D direkt über USB", "eos")
         self.camera.addItem("EOS 600D über digiCamControl", "digicam")
         self.camera.addItem("Ordner überwachen (z. B. EOS Utility)", "ordner")
         self.camera.setCurrentIndex(max(0, self.camera.findData(s.camera)))
         form.addRow("Bildquelle", self.camera)
+        form.addRow("", label("Direkt über USB braucht kein Zusatzprogramm. EOS Utility und "
+                              "digiCamControl dabei schließen.", "note"))
         self.url = QLineEdit(s.digicam_url)
         form.addRow("digiCamControl-Adresse", self.url)
         form.addRow("", label("In digiCamControl den Webserver einschalten. Er hat keine Anmeldung, "
