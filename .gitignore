@@ -1,0 +1,7 @@
+__pycache__/
+*.spec
+build/
+dist/
+ausgabe/
+.venv/
+selbsttest.txt

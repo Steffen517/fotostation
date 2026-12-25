@@ -1,0 +1,65 @@
+name: Windows-Setup bauen
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Version lesen
+        id: version
+        shell: bash
+        run: |
+          v=$(python -c "from fotostation.version import __version__ as v; print(v)" | tr -d '\r')
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "neu=nein" >> "$GITHUB_OUTPUT"; else echo "neu=ja" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Bausteine installieren
+        run: python -m pip install -r requirements.txt -r build.txt
+
+      - name: Programm bauen
+        shell: bash
+        run: |
+          echo "REPO = \"$GITHUB_REPOSITORY\"" > fotostation/_build.py
+          pyinstaller --noconfirm --windowed --disable-windowed-traceback --name Fotostation --collect-submodules keyring --copy-metadata keyring start.pyw
+
+      - name: Selbsttest des fertigen Programms
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\Fotostation\Fotostation.exe -ArgumentList "--selbsttest","$PWD\selbsttest.txt" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Selbsttest hängt" }
+          Get-Content selbsttest.txt
+          if ($p.ExitCode -ne 0) { throw "Selbsttest fehlgeschlagen" }
+
+      - name: Setup erstellen
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=${{ steps.version.outputs.v }}" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Setup konnte nicht erstellt werden" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fotostation-Setup
+          path: ausgabe/*.exe
+
+      - name: Als neue Version veröffentlichen
+        if: steps.version.outputs.neu == 'ja' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: gh release create "v${{ steps.version.outputs.v }}" ausgabe/*.exe --title "Fotostation ${{ steps.version.outputs.v }}" --notes "Setup herunterladen und doppelklicken."
