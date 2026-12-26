@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtGui import QFont, QColor, QImage, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QLabel, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
@@ -240,6 +240,8 @@ class Picture(QWidget):
         self.mirror = False
         self.overlay = ""
         self.big_overlay = False  # Countdown für Gäste: sehr groß und durchscheinend
+        self.overlay_family = ""
+        self.radius = 20
         self.message = ""
         self.setMinimumSize(360, 300)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -260,7 +262,7 @@ class Picture(QWidget):
         p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), 20, 20)
+        path.addRoundedRect(QRectF(self.rect()), self.radius, self.radius)
         p.fillPath(path, QColor(self.background))
         p.setClipPath(path)
         r = self.target(24 if self.background != INK else 0)
@@ -286,6 +288,10 @@ class Picture(QWidget):
             f.setPixelSize(max(1, int(self.height() * 0.75)) if self.big_overlay
                            else min(220, self.height() // 2))
             f.setBold(True)
+            if self.big_overlay:  # dünne große Ziffern für Gäste
+                f.setWeight(QFont.Weight.ExtraLight)
+                if self.overlay_family:
+                    f.setFamily(self.overlay_family)
             p.setFont(f)
             p.setPen(QColor(0, 0, 0, 60 if self.big_overlay else 140))
             p.drawText(self.rect().adjusted(4, 4, 4, 4), Qt.AlignmentFlag.AlignCenter, self.overlay)

@@ -64,6 +64,7 @@ class Settings:
     guest_live_mirror: bool = True  # wie im Spiegel
     guest_shoot: bool = True  # Gäste lösen selbst aus
     guest_poster: str = ""  # eigenes Startbild; leer = mitgeliefertes
+    guest_title: str = ""  # Name des Anlasses auf Startbild und Collage
     guest_max_order: int = 0  # Abzüge je Bestellung, 0 = ohne Grenze
     guest_max_photo: int = 0  # Abzüge je Foto, 0 = ohne Grenze
     guest_pin: str = ""
@@ -219,6 +220,42 @@ def render_sheet(photo: Image.Image, fmt: str, layout: str, caption: str) -> Ima
             font = _font(px)
         draw.text((w / 2, h - border - foot / 2), caption, fill="#17181c", font=font, anchor="mm")
     return sheet
+
+
+def make_collage(images: list, title: str, date: str) -> Image.Image:
+    """Serie für Gäste: ein großes und zwei kleine Fotos auf einer Postkarte quer."""
+    w, h = print_pixels("quer")
+    margin, foot = round(w * 0.028), round(w * 0.085)
+    inner = h - 2 * margin - foot
+    big = round((w - 3 * margin) * 0.62)
+    small, half = w - 3 * margin - big, (inner - margin) // 2
+    page = Image.new("RGB", (w, h), "white")
+    places = ((margin, margin, big, inner), (2 * margin + big, margin, small, half),
+              (2 * margin + big, 2 * margin + half, small, inner - margin - half))
+    for image, (x, y, bw, bh) in zip(images, places):
+        page.paste(ImageOps.fit(image.convert("RGB"), (bw, bh), Image.Resampling.LANCZOS), (x, y))
+    draw = ImageDraw.Draw(page)
+    bold = Path(__file__).parent / "assets" / "Manrope-SemiBold.ttf"
+    size = w // 42
+    font = ImageFont.truetype(str(bold), size) if bold.exists() else _font(size)
+    y = h - foot // 2 - margin // 4
+
+    def spaced(x, text, color, gap):
+        for char in text:
+            draw.text((x, y), char, fill=color, font=font, anchor="lm")
+            x += draw.textlength(char, font=font) + gap
+
+    def width(text, gap):
+        return sum(draw.textlength(c, font=font) + gap for c in text) - gap
+
+    gap = size * 0.18
+    date_x = w - margin - width(date, gap)
+    spaced(date_x, date, "#777777", gap)
+    text, gap = title.upper(), size * 0.32
+    while text and margin + width(text, gap) > date_x - margin:
+        text = text[:-1]
+    spaced(margin, text, "#141414", gap)
+    return page
 
 
 def on_postcard(sheet: Image.Image) -> Image.Image:

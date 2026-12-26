@@ -62,6 +62,12 @@ def run(report: str) -> int:
             from .guest import GuestWindow
             guest = window.guest = GuestWindow(window)
             guest.apply()
+            from . import guest_ui
+            assert guest.start_screen.image is not None, "Bilder des Gästebildschirms fehlen"
+            assert "Manrope" in guest_ui.family(), "Schrift fehlt"
+            collage = core.make_collage([core.load_image(p.original) for p in window.photos], "Test", "01.01.")
+            assert collage.size == core.print_pixels("quer")
+            guest.show_photos()
             assert len(guest.photos()) == 3, "Gästebildschirm ohne Fotos"
             guest.tap(0)
             guest.print_order()

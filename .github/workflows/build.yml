@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           echo "REPO = \"$GITHUB_REPOSITORY\"" > fotostation/_build.py
-          pyinstaller --noconfirm --windowed --disable-windowed-traceback --name Fotostation --collect-submodules keyring --copy-metadata keyring start.pyw
+          pyinstaller --noconfirm --windowed --disable-windowed-traceback --name Fotostation --collect-submodules keyring --copy-metadata keyring --add-data "fotostation/assets;fotostation/assets" start.pyw
 
       - name: Selbsttest des fertigen Programms
         shell: pwsh

@@ -795,12 +795,13 @@ class Window(QMainWindow):
             self._gallery_info()
             self._show(self.stack.currentIndex())
 
-    def add_photo(self, path: Path, guest=True):
+    def add_photo(self, path: Path, guest=True, quiet=False):
         """Foto archivieren und in die Auswahl stellen (ohne die Seite zu wechseln)."""
         try:
             return self._store(path, guest)
         except Exception as e:
-            self.show_error(f"Das Foto konnte nicht übernommen werden: {e}")
+            # quiet: Gäste warten nicht darauf, dass jemand ein Fenster wegklickt
+            (self.show_warning if quiet else self.show_error)(f"Das Foto konnte nicht übernommen werden: {e}")
             return None
 
     def _store(self, path: Path, guest=True):
@@ -906,7 +907,7 @@ class Window(QMainWindow):
 
         def ok(path):
             finish()
-            photo = self.add_photo(path)
+            photo = self.add_photo(path, quiet=True)
             self._gallery_info()
             if photo is None:
                 failed()

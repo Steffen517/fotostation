@@ -80,27 +80,21 @@ FOTOSTATION - Anleitung
    - Auf der Seite "Ausgeben" alle gewählten Fotos drucken und/oder senden.
    - Die Auswahl zeigt die Fotos von gestern und heute.
 
-8. Gästebildschirm (zweiter Monitor mit Touch)
-   - Monitor anschließen, in Windows mit Windows-Taste + P "Erweitern" wählen.
-     Das Bedienfenster bleibt auf dem ersten Monitor.
-   - Einstellungen > Gäste-Bildschirm: "Auf dem zweiten Monitor anzeigen".
-   - Gäste sehen nur die Fotos, die seit dem letzten "Neue Gäste" aufgenommen
-     wurden (bzw. seit dem Programmstart).
-   - Dort tippen sie Bilder an, wählen die Anzahl, drucken oder senden sie per
-     E-Mail. Drucken und E-Mail lassen sich einzeln sperren.
-   - Höchstzahlen je Bestellung und je Foto: frei einstellbar, "ohne Grenze"
-     ist möglich. Gäste drucken immer randlos, ohne Schriftzug.
-   - Beenden: PIN in den Einstellungen festlegen, dann erscheint ein "✕".
-   - Schlechter Empfang: Die E-Mail wartet im Postausgang und wird später
-     verschickt. Die Gäste bekommen einen Hinweis.
-   - Startbild: Solange niemand etwas tut, steht es auf dem Gästemonitor. Ein
-     eigenes Bild wählt man unter Einstellungen > Gäste-Bildschirm.
-   - Gäste fotografieren selbst (beim Fotografieren "Am PC"): Bildschirm
-     antippen, "Foto machen", es zählt 3-2-1, das Foto ist kurz zu sehen. Mit
-     "Noch ein Foto" geht es gleich weiter, mit "Bilder ansehen" zum Drucken
-     und Senden. Nach einer Minute ohne Antippen kommt wieder das Startbild.
-   - "An der Kamera" (durch den Sucher) gibt es weder Live-Bild noch Auslöser
-     für Gäste; nach dem Antippen erscheinen direkt die Bilder.
+8. Gästebildschirm (zweiter Monitor mit Touch) - die Fotobox
+   - In Windows mit Windows-Taste + P "Erweitern" wählen, dann unter
+     Einstellungen > Gäste-Bildschirm "Auf dem zweiten Monitor anzeigen".
+     Dort auch: Name des Anlasses, eigenes Startbild, Drucken und E-Mail
+     erlauben, Höchstmengen, PIN zum Beenden.
+   - Startbild: Eine Berührung irgendwo genügt.
+   - "Serie" (drei Aufnahmen auf einer Karte) oder "Porträt" (eine Aufnahme).
+     Es zählt 3-2-1, jedes Foto ist kurz zu sehen.
+   - Danach: Drucken (Anzahl mit - und +), Per E-Mail, Neue Aufnahme, Fertig.
+     Bei einer Serie enthält die E-Mail die Karte und die drei Einzelfotos.
+   - "Eure Bilder ansehen" zeigt alle Fotos seit dem letzten "Neue Gäste";
+     man kann eines oder mehrere antippen und "Weiter" wählen.
+   - Nach einer Minute ohne Berührung kommt wieder das Startbild.
+   - Gäste fotografieren nur, wenn beim Bediener "Am PC" gewählt ist. Bei
+     "An der Kamera" führt die Berührung direkt zu den Bildern.
 
 9. Vorrat und Meldungen
    - Der CP1500 meldet keinen Füllstand. Das Programm zählt deshalb die an den

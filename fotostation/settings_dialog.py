@@ -189,6 +189,10 @@ class SettingsDialog(QDialog):
         self.poster_path = s.guest_poster
         self.poster_name = label("", "note")
         self._poster_name()
+        self.guest_title = QLineEdit(s.guest_title)
+        self.guest_title.setMaxLength(40)
+        self.guest_title.setPlaceholderText("z. B. Sommerfest 2027")
+        form.addRow("Name des Anlasses", self.guest_title)
         row = QHBoxLayout()
         row.addWidget(self.poster_name, 1)
         row.addWidget(button("Bild wählen", self.choose_poster))
@@ -318,7 +322,8 @@ class SettingsDialog(QDialog):
             guest_screen=self.guest_screen.isChecked(), guest_print=self.guest_print.isChecked(),
             guest_mail=self.guest_mail.isChecked(), guest_live=self.guest_live.isChecked(),
             guest_live_mirror=self.guest_live_mirror.isChecked(),
-            guest_shoot=self.guest_shoot.isChecked(), guest_poster=self.poster_path, guest_max_order=self.max_order.value(),
+            guest_shoot=self.guest_shoot.isChecked(), guest_poster=self.poster_path,
+            guest_title=self.guest_title.text().strip(), guest_max_order=self.max_order.value(),
             guest_max_photo=self.max_photo.value(), guest_pin=self.pin.text(),
             warn_tray=self.warn_tray.value(), warn_ink=self.warn_ink.value(),
             warn_stock=self.warn_stock.value(), whatsapp_on=self.whatsapp_on.isChecked(),
