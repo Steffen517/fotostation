@@ -66,6 +66,17 @@ def add(settings: core.Settings, source: Path) -> Photo:
     return photo
 
 
+def delete(settings: core.Settings, photo: Photo) -> None:
+    """Den Ordner des Fotos in den Papierkorb im Speicherordner verschieben (rückholbar)."""
+    folder = photo.original.parent
+    base = settings.archive_path() / "Papierkorb"
+    target, n = base / f"{folder.parent.name}_{folder.name}", 2
+    while target.exists():
+        target, n = base / f"{folder.parent.name}_{folder.name}_{n}", n + 1
+    base.mkdir(parents=True, exist_ok=True)
+    folder.rename(target)
+
+
 def _read(original: Path) -> Photo:
     photo = Photo(original)
     try:

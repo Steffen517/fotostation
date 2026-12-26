@@ -1,6 +1,7 @@
 """Hauptfenster mit den Schritten Aufnehmen, Zuschneiden, Ausgeben, Fertig."""
 from __future__ import annotations
 
+import logging
 import sys
 import time
 import traceback
@@ -9,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QEventLoop, QLockFile, QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QImage, QPixmap
+from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QStackedWidget,
@@ -237,6 +238,8 @@ class Window(QMainWindow):
         both.addWidget(button("Alle wählen", lambda: self.grid_list.selectAll()))
         both.addWidget(button("Keine", lambda: self.grid_list.clearSelection()))
         side_box.addLayout(both)
+        self.delete_button = button("Gewählte löschen", self.delete_selected)
+        side_box.addWidget(self.delete_button)
         side_box.addWidget(label("Abzüge vom angeklickten Foto", "heading"))
         self.item_copies = QSpinBox()
         self.item_copies.setRange(0, 18)
@@ -245,6 +248,8 @@ class Window(QMainWindow):
         self.edit_button = button("Foto bearbeiten", lambda: self._edit_item(self.grid_list.currentItem()),
                                   "outline")
         side_box.addWidget(self.edit_button)
+        QShortcut(QKeySequence.StandardKey.Delete, self.grid_list, self.delete_selected,
+                  context=Qt.ShortcutContext.WidgetShortcut)
 
         box.addWidget(button("Vorhandene Fotos öffnen", self.open_photo, "outline"))
         box.addWidget(button("Vorrat ansehen", self.open_supplies))
@@ -490,6 +495,7 @@ class Window(QMainWindow):
         self.next_button.setText(f"Weiter ({len(chosen)} Foto{'s' if len(chosen) != 1 else ''})"
                                  if chosen else "Fotos antippen")
         self.next_button.setEnabled(bool(chosen))
+        self.delete_button.setEnabled(bool(chosen))
         item = self.grid_list.currentItem()
         self.item_copies.setEnabled(item is not None)
         self.edit_button.setEnabled(item is not None)
@@ -564,6 +570,47 @@ class Window(QMainWindow):
             self.printed_now.discard(photo)
             self._refresh_items()
             self._gallery_info()
+
+    def delete_selected(self):
+        chosen = self.selected()
+        if not chosen or self.busy:
+            return
+        if self.guest and self.guest.busy:
+            self.show_error("Gerade wird für Gäste gedruckt oder gesendet. Bitte kurz warten.")
+            return
+        what = "dieses Foto" if len(chosen) == 1 else f"diese {len(chosen)} Fotos"
+        if message_box(self, "Fotos löschen", f"Wirklich {what} löschen?\n\nSie werden in den Ordner "
+                       "„Papierkorb“ im Speicherordner verschoben.", ("Löschen", "Abbrechen"),
+                       QMessageBox.Icon.Question) != 0:
+            return
+        if self.guest and self.guest.busy:  # während der Frage kann ein Gast begonnen haben
+            self.show_error("Gerade wird für Gäste gedruckt oder gesendet. Bitte kurz warten.")
+            return
+        failed = 0
+        self.grid_list.blockSignals(True)
+        for item in self._items():
+            photo = item.data(Qt.ItemDataRole.UserRole)
+            if photo not in chosen:
+                continue
+            try:
+                gallery.delete(self.settings, photo)
+            except OSError:  # z. B. von der Cloud-Synchronisation gesperrt
+                logging.exception("Foto nicht gelöscht")
+                failed += 1
+                continue
+            self.grid_list.takeItem(self.grid_list.row(item))
+            self.photos.remove(photo)
+            if photo in self.guest_photos:
+                self.guest_photos.remove(photo)
+            self.printed_now.discard(photo)
+            if self.current is photo:
+                self.current = self.proxy = None
+        self.grid_list.blockSignals(False)
+        self.consent.setChecked(False)
+        self._guests_changed()
+        self._gallery_info()
+        if failed:
+            self.show_error(f"{failed} Foto(s) konnten nicht gelöscht werden. Ist eine Datei noch geöffnet?")
 
     def _edit_item(self, item):
         if item is None:

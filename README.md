@@ -15,6 +15,11 @@ FOTOSTATION - Anleitung
    - Gibt es eine neue Version, erscheint oben der Knopf "Update".
      Einstellungen und Fotos bleiben erhalten.
 
+   Fotos löschen: in der Fotoauswahl antippen, dann "Gewählte löschen" (oder
+   Taste Entf). Sie verschwinden auch vom Gästebildschirm und liegen danach im
+   Ordner "Papierkorb" im Speicherordner (normalerweise Bilder\Fotostation).
+   Dort kann man sie zurückholen oder endgültig löschen.
+
 3. Absender-E-Mail eintragen
    Einstellungen > Absender-E-Mail: Name, Adresse, Anbieter und Passwort.
    "Testmail an mich senden" prüft die Daten (verschickt auch im Testmodus).
