@@ -20,7 +20,7 @@ from . import camera, core, gallery, mail, notify, printing, spool, supplies, up
 from .guest import GuestWindow
 from .settings_dialog import SettingsDialog, SupplyDialog
 from .version import __version__
-from .widgets import (STYLE, Choice, CropView, Picture, button, label, message_box, panel,
+from .widgets import (PhotoStrip, STYLE, Choice, CropView, Picture, button, label, message_box, panel,
                       run_bg, slow_pool, use_light_theme)
 
 STEPS = ["Aufnehmen", "Zuschneiden", "Ausgeben", "Fertig"]
@@ -258,21 +258,21 @@ class Window(QMainWindow):
 
     def _crop_page(self):
         page, row = self._page()
+        left = QVBoxLayout()
+        self.strip_count = label("", "note", wrap=False)
+        self.strip_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        left.addWidget(self.strip_count)
+        self.strip = PhotoStrip()
+        self.strip.opened.connect(self.show_in_crop)
+        self.strip.toggled.connect(self.toggle_in_crop)
+        left.addWidget(self.strip, 1)
+        row.addLayout(left)
         self.crop_view = CropView()
         row.addWidget(self.crop_view, 1)
-        done = button("Übernehmen", self.accept_crop, "primary")
-        side, box = panel(340, [done])
+        self.accept_button = button("Übernehmen", self.accept_crop, "primary")
+        side, box = panel(340, [self.accept_button])
         row.addWidget(side)
         box.addWidget(label("Zuschneiden", "title"))
-        self.crop_nav = QWidget()
-        self.crop_nav.setObjectName("inner")
-        nav = QHBoxLayout(self.crop_nav)
-        nav.setContentsMargins(0, 0, 0, 0)
-        nav.addWidget(button("◀", lambda: self.step_photo(-1)))
-        self.crop_count = label("", "note", wrap=False)
-        nav.addWidget(self.crop_count, 1, Qt.AlignmentFlag.AlignCenter)
-        nav.addWidget(button("▶", lambda: self.step_photo(1)))
-        box.addWidget(self.crop_nav)
         self.fmt = Choice("Format", [(k, v[0]) for k, v in core.FORMATS.items()], "quer", 2)
         self.fmt.changed.connect(lambda v: self._crop_set("format", v))
         box.addWidget(self.fmt)
@@ -807,7 +807,10 @@ class Window(QMainWindow):
     def _store(self, path: Path, guest=True):
         photo = gallery.add(self.settings, path)
         self.photos.append(photo)
-        if self._add_item(photo) is not None and guest:
+        added = self._add_item(photo)
+        if added is not None and self.stack.currentIndex() == 1:
+            self._fill_strip()  # Fotos, die beim Zuschneiden ankommen
+        if added is not None and guest:
             self.guest_photos.append(photo)
             self._guests_changed()
             if self.guest:
@@ -986,11 +989,33 @@ class Window(QMainWindow):
             s.blockSignals(False)
         self.zoom_label.setText(f"Zoom {c.zoom:.1f}-fach".replace(".", ","))
         self.angle_label.setText(f"Gerade richten {c.angle:g}°".replace(".", ","))
-        chosen = self.selected()
-        self.crop_nav.setVisible(len(chosen) > 1)
-        if photo in chosen:
-            self.crop_count.setText(f"Foto {chosen.index(photo) + 1} von {len(chosen)}")
+        self._fill_strip()
         self._render_crop()
+
+    def _fill_strip(self):
+        """Leiste neben dem Zuschnitt: alle Fotos in der Reihenfolge der Auswahl."""
+        entries = []
+        for item in self._items():
+            photo = item.data(Qt.ItemDataRole.UserRole)
+            entries.append((photo, item.icon(), photo.selected, photo is self.current))
+        self.strip.show_photos(entries)
+        chosen = len(self.selected())
+        self.strip_count.setText(f"{chosen} von {len(entries)} gewählt")
+        self.accept_button.setEnabled(bool(chosen))
+        self.step_buttons[2].setEnabled(bool(chosen))
+
+    def show_in_crop(self, photo):
+        if photo is self.current or photo not in self.photos:
+            return
+        self.current.save()
+        self.current = photo
+        self._load_crop()
+
+    def toggle_in_crop(self, photo):
+        for item in self._items():
+            if item.data(Qt.ItemDataRole.UserRole) is photo:
+                item.setSelected(not item.isSelected())
+        self._fill_strip()
 
     def _crop_set(self, name, value):
         setattr(self.crop_view.crop, name, value)

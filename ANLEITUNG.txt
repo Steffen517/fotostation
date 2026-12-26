@@ -77,6 +77,8 @@ FOTOSTATION - Anleitung
    - Fotos anklicken (nochmal anklicken wählt ab). "Abzüge" gilt für das
      zuletzt angeklickte Foto; 0 heißt: nicht drucken, nur senden.
    - "Foto bearbeiten" oder Doppelklick: zuschneiden. Dann "Übernehmen".
+   - Beim Zuschneiden stehen links alle Fotos klein untereinander:
+     antippen zeigt es groß, der Haken oben rechts wählt es für den Auftrag.
    - Auf der Seite "Ausgeben" alle gewählten Fotos drucken und/oder senden.
    - Die Auswahl zeigt die Fotos von gestern und heute.
 

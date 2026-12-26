@@ -1,10 +1,11 @@
 """Bausteine der Oberfläche: Stil, Auswahlknöpfe, Bildflächen, Hintergrundaufgaben."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QFont, QColor, QImage, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QLabel, QMessageBox, QPushButton,
-                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QLabel, QMessageBox, QListWidget,
+                               QListWidgetItem, QPushButton, QScrollArea, QScroller, QSizePolicy,
+                               QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from .core import Crop, crop_window
 
@@ -370,3 +371,90 @@ class CropView(Picture):
             self.move_by(step[0] * s, step[1] * s)
         else:
             super().keyPressEvent(e)
+
+
+class StripPainter(QStyledItemDelegate):
+    """Vorschaubild mit Haken; Rahmen um das Foto, das gerade groß zu sehen ist."""
+
+    def paint(self, p, option, index):
+        p.save()
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        area = QRectF(option.rect).adjusted(5, 4, -5, -4)
+        path = QPainterPath()
+        path.addRoundedRect(area, 10, 10)
+        p.setClipPath(path)
+        p.fillRect(area, QColor("#e6e6ea"))
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        if icon:
+            size = icon.actualSize(QSize(360, 360))
+            if not size.isEmpty():  # flächenfüllend
+                k = max(area.width() / size.width(), area.height() / size.height())
+                w, h = area.width() / k, area.height() / k
+                p.drawPixmap(area, icon.pixmap(size),
+                             QRectF((size.width() - w) / 2, (size.height() - h) / 2, w, h))
+        p.setClipping(False)
+        if index.data(PhotoStrip.CURRENT):
+            p.setPen(QPen(QColor(ACCENT), 4))
+            p.drawPath(path)
+        checked = bool(index.data(PhotoStrip.CHECKED))
+        dot = PhotoStrip.dot(area)
+        p.setPen(QPen(QColor("white"), 2))
+        p.setBrush(QColor(ACCENT) if checked else QColor(0, 0, 0, 90))
+        p.drawEllipse(dot)
+        if checked:
+            p.setPen(QPen(QColor("white"), 3))
+            c = dot.center()
+            p.drawLine(c + QPointF(-6, 0), c + QPointF(-2, 5))
+            p.drawLine(c + QPointF(-2, 5), c + QPointF(7, -5))
+        p.restore()
+
+
+class PhotoStrip(QListWidget):
+    """Alle Fotos klein untereinander: antippen = groß ansehen, Haken = für den Auftrag."""
+
+    CURRENT = Qt.ItemDataRole.UserRole + 1
+    CHECKED = Qt.ItemDataRole.UserRole + 2
+    opened = Signal(object)
+    toggled = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedWidth(150)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setItemDelegate(StripPainter(self))
+        self.setStyleSheet("QListWidget { padding: 4px; }")
+        QScroller.grabGesture(self.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+
+    @staticmethod
+    def dot(area: QRectF) -> QRectF:
+        return QRectF(area.right() - 32, area.top() + 6, 26, 26)
+
+    def show_photos(self, entries: list):
+        """entries: (Foto, Bild, gewählt, gerade groß)."""
+        position = self.verticalScrollBar().value()
+        self.clear()
+        for photo, icon, checked, current in entries:
+            item = QListWidgetItem(icon, "")
+            item.setData(Qt.ItemDataRole.UserRole, photo)
+            item.setData(self.CHECKED, checked)
+            item.setData(self.CURRENT, current)
+            item.setSizeHint(QSize(128, 92))
+            self.addItem(item)
+        self.doItemsLayout()
+        self.verticalScrollBar().setValue(position)
+        for i in range(self.count()):
+            if self.item(i).data(self.CURRENT):
+                self.scrollToItem(self.item(i))
+
+    def mouseReleaseEvent(self, event):
+        item = self.itemAt(event.position().toPoint())
+        super().mouseReleaseEvent(event)
+        if item is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        area = QRectF(self.visualItemRect(item)).adjusted(5, 4, -5, -4)
+        hit = self.dot(area).adjusted(-10, -8, 8, 10)  # auch mit dem Finger gut zu treffen
+        signal = self.toggled if hit.contains(event.position()) else self.opened
+        signal.emit(item.data(Qt.ItemDataRole.UserRole))
