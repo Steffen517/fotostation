@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QEventLoop, QLockFile, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QImage, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QStackedWidget,
                                QVBoxLayout, QWidget)
@@ -39,6 +39,7 @@ class Window(QMainWindow):
         self.current: gallery.Photo | None = None  # Foto beim Zuschneiden und in der Vorschau
         self.proxy = None  # verkleinert für die Vorschau
         self.printed_now: set = set()  # in diesem Auftrag schon gedruckt
+        self.order_done = False
         self.show_gallery = False
         self.tether_busy = False
         self.fresh = 0  # neue Fotos von der Kamera, noch nicht angesehen
@@ -73,7 +74,7 @@ class Window(QMainWindow):
         for t in (self.live, self.watch, self.retry, self.idle, self.tether):
             t.start()
         QApplication.instance().installEventFilter(self)
-        for photo in self.photos:
+        for photo in list(self.photos):
             self._add_item(photo)
         self._apply_settings()
         self.go(0)
@@ -370,6 +371,8 @@ class Window(QMainWindow):
         if self.stack.currentIndex() == 1 and self.current:
             self.current.save()
         self.countdown.stop() if hasattr(self, "countdown") else None
+        if index == 0 and self.order_done:  # Auswahl und Empfänger gehören zum alten Auftrag
+            self._reset_order()
         self.view.overlay = ""
         self.shoot_button.setEnabled(self.camera.has_shutter and not self.busy)
         if index != 0 and hasattr(self.camera, "stop_live") and not self.busy:
@@ -395,14 +398,19 @@ class Window(QMainWindow):
 
     def set_mode(self, value):
         self._remember(capture_mode=value)
-        self.countdown.stop()
-        self.view.overlay = ""
+        self._stop_countdown()
         self.show_gallery = False
         if value == "kamera" and hasattr(self.camera, "stop_live"):
             run_bg(self.camera.stop_live)
         self._capture_layout()
 
+    def _stop_countdown(self):
+        self.countdown.stop()
+        self.view.overlay = ""
+        self.shoot_button.setEnabled(self.camera.has_shutter and not self.busy)
+
     def toggle_gallery(self):
+        self._stop_countdown()
         self.show_gallery = not self.show_gallery
         self._capture_layout()
 
@@ -491,7 +499,6 @@ class Window(QMainWindow):
             photo.selected = item.isSelected()
         if changed:  # anderer Auftrag: Einverständnis neu bestätigen
             self.consent.setChecked(False)
-            self.printed_now.clear()
             self.do_print.setChecked(True)
         self._refresh_items()
         self._gallery_info()
@@ -509,6 +516,7 @@ class Window(QMainWindow):
             photo = item.data(Qt.ItemDataRole.UserRole)
             photo.copies = value
             photo.save()
+            self.printed_now.discard(photo)
             self._refresh_items()
             self._gallery_info()
 
@@ -679,11 +687,21 @@ class Window(QMainWindow):
     def _recover(self):
         """Nach einem Absturz liegen gebliebene Kamerabilder übernehmen."""
         folder = core.data_dir() / "eingang"
-        for path in sorted(folder.glob("eos_*.jpg")) if folder.is_dir() else []:
+        files = sorted(p for p in folder.rglob("*") if p.suffix.lower() in camera.PICTURES) if folder.is_dir() else []
+        for path in files:
+            if path.name.startswith("test"):
+                continue  # Bilder der Testkamera
             try:
-                self._store(path)
+                gallery.preview(path, 200)
             except Exception:  # unlesbar: beiseitelegen statt bei jedem Start zu melden
                 path.replace(path.with_suffix(".defekt"))
+                continue
+            try:
+                self._store(path)
+            except Exception as e:  # z. B. Speicherordner fehlt: beim nächsten Start erneut
+                message = f"Ein Foto der Kamera wartet noch und konnte nicht gespeichert werden: {e}"
+                QTimer.singleShot(0, lambda m=message: self.show_error(m))
+                break
 
     def _set_camera(self, what, value):
         if self.camera.has_controls:
@@ -806,6 +824,7 @@ class Window(QMainWindow):
 
     def _crop_set(self, name, value):
         setattr(self.crop_view.crop, name, value)
+        self.printed_now.discard(self.current)  # geänderter Zuschnitt: neu drucken
         if name == "zoom":
             self.zoom_label.setText(f"Zoom {value:.1f}-fach".replace(".", ","))
         if name == "angle":
@@ -955,6 +974,7 @@ class Window(QMainWindow):
                 self.mail_state.setText(f"E-Mail nicht vorbereitet: {e}")
         self._refresh_items()
         self.done_title.setText("Bitte prüfen" if problem else "Fertig")
+        self.order_done = not problem
         if shown is not None:
             self.done_view.set_image(printing.to_qimage(shown))
         self._show(3)
@@ -1046,12 +1066,16 @@ class Window(QMainWindow):
 
     def next_photo(self):
         """Auftrag abschließen: Auswahl und Empfänger leeren, die Fotos bleiben."""
+        self.order_done = True
+        self.show_gallery = False
+        self.go(0)
+
+    def _reset_order(self):
+        self.order_done = False
         self.grid_list.clearSelection()
         self.current = self.proxy = None
         self._new_order()
         self.crop_view.set_image(None)
-        self.show_gallery = False
-        self.go(0)
 
     # ---------- Updates ----------
     def _update_found(self, release):
@@ -1112,7 +1136,13 @@ class Window(QMainWindow):
         QMessageBox.warning(self, "Fotostation", message)
 
     def eventFilter(self, obj, event):
-        """Leertaste löst aus, auch wenn gerade ein Knopf ausgewählt ist."""
+        """Leertaste löst aus; das Mausrad verstellt nichts ohne vorherigen Klick."""
+        if isinstance(obj, (QAbstractSpinBox, QComboBox, QSlider)):
+            if event.type() == QEvent.Type.Polish:
+                obj.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            elif event.type() == QEvent.Type.Wheel and not obj.hasFocus():
+                event.ignore()  # die Seite scrollt weiter
+                return True
         if (event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Space
                 and QApplication.activeWindow() is self and self.stack.currentIndex() == 0
                 and self.source_stack.currentIndex() == 0):

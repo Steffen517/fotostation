@@ -48,7 +48,7 @@ class FolderCamera:
         self.folder = Path(folder) if folder else None
         self.exclude = [Path(e).resolve() for e in exclude]
         self._seen = set(self._files())
-        self._sizes: dict[Path, int] = {}
+        self._sizes: dict[Path, tuple[int, float]] = {}
 
     def _files(self) -> list[Path]:
         if not self.folder or not self.folder.is_dir():
@@ -71,7 +71,7 @@ class FolderCamera:
         return None
 
     def poll(self) -> Path | None:
-        """Neues, fertig geschriebenes Bild (Größe zweimal gleich)."""
+        """Neues, fertig geschriebenes Bild (Größe eine Weile unverändert)."""
         for path in self._files():
             if path in self._seen:
                 continue
@@ -79,10 +79,12 @@ class FolderCamera:
                 size = path.stat().st_size
             except OSError:
                 continue
-            if size and self._sizes.get(path) == size:
+            old_size, since = self._sizes.get(path, (None, 0.0))
+            if size != old_size:
+                self._sizes[path] = (size, time.monotonic())
+            elif size and time.monotonic() - since >= 0.8:
                 self._seen.add(path)
                 return path
-            self._sizes[path] = size
         return None
 
 

@@ -6,6 +6,7 @@ Im Speicher bleiben nur Pfade; große Bilder werden erst bei Bedarf geladen.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -26,8 +27,11 @@ class Photo:
     selected: bool = False  # wird nicht gespeichert
 
     def save(self) -> None:
-        core.write_json(self.original.parent / "foto.json",
-                        {"crop": asdict(self.crop), "copies": self.copies, "printed": self.printed})
+        try:
+            core.write_json(self.original.parent / "foto.json",
+                            {"crop": asdict(self.crop), "copies": self.copies, "printed": self.printed})
+        except OSError:  # z. B. von der Cloud-Synchronisation gesperrt
+            logging.warning("foto.json nicht gespeichert", exc_info=True)
 
 
 def preview(path: Path, size: int) -> Image.Image:
@@ -55,7 +59,10 @@ def add(settings: core.Settings, source: Path) -> Photo:
     photo.crop.format = "hoch" if small.height > small.width else "quer"
     photo.save()
     if source.parent == core.data_dir() / "eingang":
-        source.unlink(missing_ok=True)
+        try:
+            source.unlink(missing_ok=True)
+        except OSError:
+            logging.warning("Eingang nicht gelöscht", exc_info=True)
     return photo
 
 

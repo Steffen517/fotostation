@@ -418,13 +418,25 @@ class EosCamera:
         self.factory = transport_factory or _windows_transport
         self.folder = data_dir() / "eingang"
         self.log = Log()
-        self.problem = ""
+        self._problem = self._notice = ""
+        self._notice_until = 0.0
         self.incoming: list[Path] = []  # an der Kamera ausgelöste Bilder
         self.detached_live = False
         self.closed = False
         self._retry_at = 0.0
         self._worker: Worker | None = None
         self._guard = threading.Lock()
+
+    @property
+    def problem(self) -> str:
+        """Verbindungsproblem, sonst ein noch frischer Hinweis zum letzten Bild."""
+        if self._problem:
+            return self._problem
+        return self._notice if time.monotonic() < self._notice_until else ""
+
+    @problem.setter
+    def problem(self, text: str) -> None:
+        self._problem = text
 
     # ---------- Kamera-Thread ----------
     def _call(self, fn, timeout=20):
@@ -550,7 +562,14 @@ class EosCamera:
     def tether(self) -> None:
         """Vom Programm regelmäßig aufgerufen, solange an der Kamera fotografiert wird."""
         def work(s):
-            self.incoming += s.tether(self.folder)
+            try:
+                saved = s.tether(self.folder)
+            except CameraError as e:  # Verbindung steht, nur dieses Bild nicht
+                self._notice, self._notice_until = str(e), time.monotonic() + 15
+                return
+            if saved:
+                self.incoming += saved
+                self._notice = ""
 
         try:
             self._use(work)
