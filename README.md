@@ -31,6 +31,15 @@ FOTOSTATION - Anleitung
      (Von Nutzern berichtet, nicht von Canon bestätigt.)
    - Dann im Programm unter Einstellungen > Kamera und Drucker den Testmodus
      ausschalten.
+   - Beim ersten Anschließen unter Einstellungen > Kamera und Drucker:
+     "Druckeinstellungen öffnen" (randlos wählen, falls angeboten), dann
+     "Testseite drucken" (druckt auch im Testmodus). Der Rahmen soll an allen Kanten zu sehen oder knapp
+     abgeschnitten sein, das Quadrat 50 mm messen, die Farbfelder bunt sein.
+   - Stimmt etwas nicht: "Druckerbericht speichern" und die Datei weitergeben.
+   - Meldet Windows nach dem Senden ein Problem (offline, Papier leer ...),
+     erscheint oben ein Hinweis und du bekommst die Meldung. Ob der CP1500 das
+     zuverlässig meldet, ist noch nicht getestet.
+   - "Quadrat" wird immer mit Schnittmarken auf eine Postkarte gedruckt.
    - Wird beim randlosen Druck zu viel abgeschnitten oder bleibt ein weißer
      Streifen, den Wert "Randlos vergrößern um" anpassen.
 

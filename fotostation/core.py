@@ -235,7 +235,8 @@ def make_sheet(result: Image.Image, fmt: str, layout: str, caption: str,
                marks: bool) -> tuple[Image.Image, str, bool]:
     """Druckblatt, Papierformat und ob randlos gedruckt wird."""
     sheet = render_sheet(result, fmt, layout, caption)
-    if fmt in ("karte", "quad") and marks:
+    # ein Quadrat-Papier meldet Windows nicht: es geht nur mit Schnittmarken auf die Postkarte
+    if fmt == "quad" or (fmt == "karte" and marks):
         return on_postcard(sheet), "quer", False
     return sheet, fmt, True
 

@@ -28,6 +28,11 @@ def run(report: str) -> int:
                 lines.append(wpd.check())
             app = QApplication.instance() or QApplication(sys.argv[:1])
             app.setStyleSheet(STYLE)
+            from . import printing, spool
+            names = printing.printer_names()
+            lines.append(f"Drucker: {names}, Warteschlange: {spool.read(names[0]) if names else '-'}")
+            text = printing.report(core.Settings(printer=names[0] if names else ""))
+            lines.append(f"Druckerbericht: {len(text.splitlines())} Zeilen")
             core.save_settings(core.Settings(archive_folder=str(Path(folder) / "fotos"),
                                              sender_email="test@example.com"))
             window = Window()

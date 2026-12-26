@@ -21,6 +21,8 @@ QLabel#title {{ font-size: 26px; font-weight: 700; }}
 QLabel#heading {{ font-weight: 600; }}
 QLabel#note {{ color: #4b4d57; }}
 QLabel#warn {{ color: #8a0045; }}
+QLabel#testmode {{ background: #fff3d1; color: #5a3d00; border-radius: 10px; padding: 8px 10px;
+  font-weight: 600; }}
 QPushButton {{ background: #ececf0; border: 2px solid transparent; border-radius: 12px;
   padding: 0 14px; min-height: 36px; }}
 QPushButton:hover {{ background: #e0e0e6; }}

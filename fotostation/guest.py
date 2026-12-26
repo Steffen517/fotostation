@@ -492,13 +492,22 @@ class GuestWindow(QWidget):
             def send(rendered):
                 sheet, fmt, borderless = rendered
                 try:
-                    printing.print_sheet(s, sheet, fmt, copies, borderless)
+                    note = printing.print_sheet(s, sheet, fmt, copies, borderless)
                     if self.order.get(photo):
                         self.order[photo] = 0  # beim Wiederholen nicht doppelt drucken
                     self.host.printed(photo, copies, s.test_mode)
+                    if not s.test_mode:
+                        self.host.watch_printer(copies)
+                        if printing.NOT_BORDERLESS in (note or ""):
+                            self.host.show_warning(printing.NOT_BORDERLESS)
                     next_job(index + 1)
                 except Exception as e:  # sonst bliebe der Bildschirm hängen
                     logging.exception("Gastdruck")
+                    handed = getattr(e, "handed", 0)
+                    if handed:
+                        self.order[photo] = max(0, self.order.get(photo, 0) - handed)
+                        self.host.printed(photo, handed, s.test_mode)
+                        self.host.watch_printer(handed)
                     finish(str(e) or type(e).__name__)
 
             run_bg(render, send, finish)

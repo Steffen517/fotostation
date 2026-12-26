@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import traceback
 from dataclasses import fields, replace
 from datetime import datetime
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from . import camera, core, gallery, mail, notify, printing, supplies, update
+from . import camera, core, gallery, mail, notify, printing, spool, supplies, update
 from .guest import GuestWindow
 from .settings_dialog import SettingsDialog, SupplyDialog
 from .version import __version__
@@ -54,6 +55,7 @@ class Window(QMainWindow):
         self.warning = ""
         self.alerts: list = []  # [Text, Versuche] für WhatsApp
         self.alerting = False
+        self.job = None  # Druck, dessen Warteschlange beobachtet wird
         self.count = 0
         self.timer_seconds = 3
         self.setWindowTitle(f"Fotostation {__version__}")
@@ -78,6 +80,7 @@ class Window(QMainWindow):
         self.watch = QTimer(self, interval=1000, timeout=self._watch_tick)
         self.retry = QTimer(self, interval=60_000, timeout=self._minute_tick)
         self.tether = QTimer(self, interval=400, timeout=self._tether_tick)
+        self.spool_timer = QTimer(self, interval=15_000, timeout=self._check_queue)
         self.live_busy = False
         self.shown_problem = ""
         self.idle = QTimer(self, interval=10_000, timeout=self._idle_tick)
@@ -300,8 +303,9 @@ class Window(QMainWindow):
         row.addLayout(left, 1)
 
         self.hint = label("", "warn")
+        self.test_note = label("", "testmode")
         self.go_button = button("Drucken", self.output, "primary")
-        side, box = panel(360, [self.hint, self.go_button])
+        side, box = panel(360, [self.test_note, self.hint, self.go_button])
         row.addWidget(side)
         self.do_print = QCheckBox("Fotos drucken")
         self.do_print.setChecked(True)
@@ -339,7 +343,7 @@ class Window(QMainWindow):
         self.caption.setMaxLength(40)
         self.caption.textChanged.connect(lambda _: self._update_preview())
         box.addWidget(self.caption)
-        self.marks = QCheckBox("Kleine Formate auf Postkarte mit Schnittmarken")
+        self.marks = QCheckBox("Scheckkarte auf Postkarte mit Schnittmarken")
         self.marks.toggled.connect(lambda _: self._update_preview())
         box.addWidget(self.marks)
 
@@ -377,6 +381,8 @@ class Window(QMainWindow):
         row.addWidget(side)
         self.done_title = label("Fertig", "title")
         box.addWidget(self.done_title)
+        self.done_test_note = label("", "testmode")
+        box.addWidget(self.done_test_note)
         self.print_state = label("", "note")
         self.mail_state = label("", "note")
         box.addWidget(self.print_state)
@@ -424,7 +430,7 @@ class Window(QMainWindow):
             chosen = self.selected()
             if self.current not in chosen:
                 self.current = chosen[0]
-            self.marks.setVisible(any(p.crop.format in ("karte", "quad") for p in chosen))
+            self.marks.setVisible(any(p.crop.format == "karte" for p in chosen))
             self._load_output()
         self._show(index)
 
@@ -613,6 +619,7 @@ class Window(QMainWindow):
         dialog = SettingsDialog(self.settings, self)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)  # Gäste können weitermachen
         dialog.supplies_requested.connect(lambda: self.open_supplies(dialog))
+        dialog.test_printed.connect(self.test_page_printed)
         before = dialog.result_settings()
         accepted = dialog.exec()
         if dialog.wants_update:
@@ -966,9 +973,16 @@ class Window(QMainWindow):
         elif mailing and not self.consent.isChecked():
             hint = "Es fehlt noch das Einverständnis."
         self.hint.setText(hint)
+        self._show_test_note(printing_on, mailing)
         self.go_button.setEnabled(not hint)
         self.go_button.setText("Drucken und senden" if printing_on and mailing
                                else "Senden" if mailing else "Drucken")
+
+    def _show_test_note(self, printing_on, mailing):
+        what = ("Kein Druck, keine E-Mail" if printing_on and mailing
+                else "Keine E-Mail" if mailing else "Kein Druck")
+        self.test_note.setText(f"Testmodus: {what}. In den Einstellungen abschalten.")
+        self.test_note.setVisible(self.settings.test_mode)
 
     def output(self):
         self.go_button.setEnabled(False)
@@ -1005,12 +1019,20 @@ class Window(QMainWindow):
                 try:
                     print_note = printing.print_sheet(self.settings, sheet, fmt, photo.copies, borderless)
                 except Exception as e:
+                    handed = getattr(e, "handed", 0)
+                    if handed:
+                        self.printed(photo, handed, self.settings.test_mode)
+                        self.watch_printer(handed)
                     problem = f"Nicht alles gedruckt: {e}"
                     self.alert("Fotostation: Druckfehler. Bitte am Drucker und PC nachsehen.")
                 else:
                     self.printed_now.add(photo)  # beim Wiederholen überspringen
                     sheets += photo.copies
                     self.printed(photo, photo.copies, self.settings.test_mode)
+                    if not self.settings.test_mode:
+                        self.watch_printer(photo.copies)
+                        if printing.NOT_BORDERLESS in print_note:
+                            self.show_warning(printing.NOT_BORDERLESS)
         if printing_on:
             if problem:
                 self.print_state.setText(f"{sheets} Blätter übergeben. {problem}")
@@ -1031,7 +1053,13 @@ class Window(QMainWindow):
                 self.mail_state.setText(f"E-Mail nicht vorbereitet: {e}")
         self._check_supplies()
         self._refresh_items()
-        self.done_title.setText("Bitte prüfen" if problem else "Fertig")
+        self.done_title.setText("Bitte prüfen" if problem else "Fertig (Testmodus)"
+                                if self.settings.test_mode else "Fertig")
+        sent = ("Nichts gedruckt und keine E-Mail verschickt." if printing_on and mailing
+                else "Keine E-Mail verschickt." if mailing else "Nichts gedruckt.")
+        self.done_test_note.setText(f"Testmodus ist an: {sent} Abschalten unter Einstellungen > "
+                                    "Kamera und Drucker, dann noch einmal ausgeben.")
+        self.done_test_note.setVisible(self.settings.test_mode)
         self.order_done = not problem
         if shown is not None:
             self.done_view.set_image(printing.to_qimage(shown))
@@ -1270,6 +1298,52 @@ class Window(QMainWindow):
             self.warning = ""
         self._check_supplies()
 
+    # ---------- Warteschlange ----------
+    def watch_printer(self, sheets: int):
+        info = printing.find_printer(self.settings.printer)
+        if info is None:
+            return
+        if self.job is None:
+            self.job = {"sheets": 0, "warned": False, "busy": False}
+        self.job.update(name=info.printerName(), since=time.monotonic())
+        self.job["sheets"] += sheets
+        self.spool_timer.start()
+
+    def _check_queue(self):
+        job = self.job
+        if job is None or job["busy"]:
+            return
+        job["busy"] = True
+
+        def done(result):
+            job["busy"] = False
+            if job is self.job:
+                self._queue_result(result)
+
+        run_bg(lambda: spool.read(job["name"]), done, lambda _: done(None), slow_pool())
+
+    def _queue_result(self, result):
+        job = self.job
+        if result is None or not result[1]:  # nicht lesbar oder alles gedruckt
+            self.job = None
+            self.spool_timer.stop()
+            if self.warning.startswith("Drucker:"):
+                self.show_warning("")
+            return
+        problem = spool.describe(*result)
+        if not problem and time.monotonic() - job["since"] > 120 + 60 * job["sheets"]:
+            problem = "Druckauftrag wartet noch"
+        if problem and not job["warned"]:
+            job["warned"] = True
+            self.show_warning(f"Drucker: {problem}. Bitte nachsehen.")
+            self.alert(f"Fotostation: Drucker meldet {problem}.")
+
+    def test_page_printed(self):
+        self.supplies.use(1)
+        self.supplies.save()
+        self.watch_printer(1)
+        self._check_supplies()
+
     # ---------- Vorrat und Meldungen ----------
     def printed(self, photo, copies: int, test: bool):
         """Einzige Stelle, an der gedruckte Blätter gezählt werden."""
@@ -1386,7 +1460,7 @@ class Window(QMainWindow):
             return
         if self.stack.currentIndex() == 1 and self.current:
             self.current.save()
-        for timer in (self.live, self.idle, self.tether, self.watch, self.retry):
+        for timer in (self.live, self.idle, self.tether, self.watch, self.retry, self.spool_timer):
             timer.stop()
         self._close_guest()
         self.hide()  # das Trennen der Kamera kann ein paar Sekunden dauern

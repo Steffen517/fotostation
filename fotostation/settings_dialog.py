@@ -1,16 +1,18 @@
 """Einstellungen: Absender-E-Mail, Kamera, Drucker, Speicherorte."""
 from __future__ import annotations
 
+import subprocess
+import sys
 from dataclasses import replace
 
-from PySide6.QtCore import QRegularExpression, Qt, Signal
-from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtCore import QRegularExpression, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit,
                                QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from . import mail, notify, printing, supplies
-from .core import Settings
+from .core import Settings, data_dir
 from .version import __version__
 from .widgets import button, label, run_bg
 
@@ -79,6 +81,7 @@ class SupplyDialog(QDialog):
 
 class SettingsDialog(QDialog):
     supplies_requested = Signal()
+    test_printed = Signal()
 
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
@@ -164,6 +167,13 @@ class SettingsDialog(QDialog):
         self.overscan.setSuffix(" %")
         self.overscan.setValue(s.overscan)
         form.addRow("Randlos vergrößern um", self.overscan)
+        row = QVBoxLayout()
+        row.addWidget(button("Druckeinstellungen öffnen", self.open_driver))
+        row.addWidget(button("Testseite drucken (1 Blatt)", self.print_test_page))
+        row.addWidget(button("Druckerbericht speichern", self.save_report))
+        form.addRow("Drucker prüfen", row)
+        self.printer_result = label("", "note")
+        form.addRow("", self.printer_result)
 
         # --- Gäste ---
         form = self._tab(tabs, "Gäste-Bildschirm")
@@ -294,6 +304,35 @@ class SettingsDialog(QDialog):
             warn_stock=self.warn_stock.value(), whatsapp_on=self.whatsapp_on.isChecked(),
             whatsapp_phone=self.phone.text().strip(), alert_mail=self.alert_mail.isChecked())
 
+    def open_driver(self):
+        info = printing.find_printer(self.printer.currentData())
+        if info is None or sys.platform != "win32":
+            self.printer_result.setText("Kein Drucker gefunden.")
+            return
+        subprocess.Popen(["rundll32", "printui.dll,PrintUIEntry", "/e", "/n", info.printerName()])
+        self.printer_result.setText("Dort randlos wählen, falls angeboten. Danach die Testseite drucken.")
+
+    def print_test_page(self):
+        s = replace(self.result_settings(), test_mode=False)
+        try:
+            note = printing.print_sheet(s, printing.test_page(), "quer", 1)
+        except Exception as e:
+            self.printer_result.setText(str(e))
+            return
+        self.test_printed.emit()
+        self.printer_result.setText(note + " Auf dem Blatt prüfen: kein weißer Rand, Rahmen an der Kante "
+                                    "sichtbar oder knapp weg? Quadrat 50 mm? Farben bunt?")
+
+    def save_report(self):
+        try:
+            path = data_dir() / "druckerbericht.txt"
+            path.write_text(printing.report(self.result_settings()), encoding="utf-8")
+        except Exception as e:
+            self.printer_result.setText(f"Bericht nicht gespeichert: {e}")
+            return
+        self.printer_result.setText(f"Gespeichert: {path}")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
     def _check(self, form, text, value) -> QCheckBox:
         box = QCheckBox(text)
         box.setChecked(value)
@@ -338,4 +377,6 @@ class SettingsDialog(QDialog):
             self.test_button.setEnabled(True)
             self.test_result.setText(text)
 
-        run_bg(work, lambda _: finish("Testmail wurde verschickt."), finish)
+        note = ("\nAchtung: Der Testmodus ist an. Fotos werden erst verschickt, wenn er unter "
+                "„Kamera und Drucker“ ausgeschaltet ist." if self.test_mode.isChecked() else "")
+        run_bg(work, lambda _: finish("Testmail wurde verschickt." + note), finish)
