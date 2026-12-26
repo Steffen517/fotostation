@@ -421,11 +421,13 @@ class Window(QMainWindow):
             if index != 1 and self.guest:
                 self.guest.refresh()
         self.countdown.stop() if hasattr(self, "countdown") else None
+        self._guest_countdown("")
         if index == 0 and self.order_done:  # Auswahl und Empfänger gehören zum alten Auftrag
             self._reset_order()
         self.view.overlay = ""
         self.shoot_button.setEnabled(self.camera.has_shutter and not self.busy)
-        if index != 0 and hasattr(self.camera, "stop_live") and not self.busy:
+        if (index != 0 and hasattr(self.camera, "stop_live") and not self.busy
+                and not self._guest_wants_live()):
             run_bg(self.camera.stop_live)
         if index == 0:
             self._capture_layout()
@@ -458,6 +460,7 @@ class Window(QMainWindow):
         self.countdown.stop()
         self.view.overlay = ""
         self.shoot_button.setEnabled(self.camera.has_shutter and not self.busy)
+        self._guest_countdown("")
 
     def toggle_gallery(self):
         self._stop_countdown()
@@ -483,6 +486,8 @@ class Window(QMainWindow):
         if listing:
             self.fresh = 0
         self._gallery_info()
+        if self.guest:
+            self.guest.live_changed()
 
     def _gallery_info(self):
         count = len(self.photos)
@@ -719,9 +724,13 @@ class Window(QMainWindow):
         elif hasattr(cam, "stop_live"):
             cam.stop_live()
 
+    def _guest_wants_live(self) -> bool:
+        return bool(self.guest and self.guest.wants_live())
+
     def _live_tick(self):
-        if (self.live_busy or self.busy or self.stack.currentIndex() != 0 or self.camera_mode()
-                or self.show_gallery):
+        operator = self.stack.currentIndex() == 0 and not self.show_gallery
+        if (self.live_busy or self.busy or self.camera_mode()
+                or not (operator or self._guest_wants_live())):
             return
         self.live_busy = True
         cam = self.camera
@@ -735,11 +744,15 @@ class Window(QMainWindow):
                 if not image.isNull():
                     self.view.message = ""
                     self.view.set_image(image)
+                    if self.guest:
+                        self.guest.live_frame(image)
             problem = getattr(cam, "problem", None)
             if problem is not None and problem != self.shown_problem:
                 self.shown_problem = problem
                 if problem:
                     self.view.set_image(None)
+                    if self.guest:
+                        self.guest.live_frame(None)
                 self.view.message = problem
                 self.view.update()
                 self._update_status()
@@ -748,6 +761,7 @@ class Window(QMainWindow):
 
     def _idle_tick(self):
         if (hasattr(self.camera, "idle") and not self.busy and not self.camera_mode()
+                and not self._guest_wants_live()
                 and (self.stack.currentIndex() != 0 or self.show_gallery)):
             run_bg(self.camera.idle, None, lambda _: None)
 
@@ -795,6 +809,8 @@ class Window(QMainWindow):
         if self._add_item(photo) is not None and guest:
             self.guest_photos.append(photo)
             self._guests_changed()
+            if self.guest:
+                self.guest.new_photo()
         return photo
 
     def _recover(self):
@@ -842,6 +858,7 @@ class Window(QMainWindow):
             self._capture()
             return
         self.count = self.timer_seconds
+        self._guest_countdown(str(self.count))
         self.view.overlay = str(self.count)
         self.view.update()
         self.shoot_button.setEnabled(False)
@@ -850,6 +867,7 @@ class Window(QMainWindow):
     def _tick(self):
         self.count -= 1
         self.view.overlay = str(self.count) if self.count > 0 else ""
+        self._guest_countdown(self.view.overlay)
         self.view.update()
         if self.count <= 0:
             self.countdown.stop()
@@ -870,6 +888,10 @@ class Window(QMainWindow):
             self.show_error(message)
 
         run_bg(self.camera.capture, done, failed)
+
+    def _guest_countdown(self, text: str):
+        if self.guest:
+            self.guest.countdown(text)
 
     def _capture_test(self):
         self.add_photo(self.camera.capture())

@@ -180,6 +180,10 @@ class SettingsDialog(QDialog):
         self.guest_screen = self._check(form, "Auf dem zweiten Monitor anzeigen", s.guest_screen)
         self.guest_print = self._check(form, "Gäste dürfen drucken", s.guest_print)
         self.guest_mail = self._check(form, "Gäste dürfen E-Mails senden", s.guest_mail)
+        self.guest_live = self._check(form, "Live-Bild anzeigen (nur beim Fotografieren „Am PC“)",
+                                      s.guest_live)
+        self.guest_live_mirror = self._check(form, "Live-Bild spiegeln (wie im Spiegel)",
+                                             s.guest_live_mirror)
         self.max_order = number(s.guest_max_order, special="ohne Grenze")
         form.addRow("Höchstens Abzüge pro Bestellung", self.max_order)
         form.addRow("", label("Empfehlung: 4. Ein Blatt dauert gut 40 Sekunden.", "note"))
@@ -298,7 +302,8 @@ class SettingsDialog(QDialog):
             watch_folder=self.watch.text().strip(), archive_folder=self.archive.text().strip(),
             printer=self.printer.currentData(), overscan=self.overscan.value(),
             guest_screen=self.guest_screen.isChecked(), guest_print=self.guest_print.isChecked(),
-            guest_mail=self.guest_mail.isChecked(), guest_max_order=self.max_order.value(),
+            guest_mail=self.guest_mail.isChecked(), guest_live=self.guest_live.isChecked(),
+            guest_live_mirror=self.guest_live_mirror.isChecked(), guest_max_order=self.max_order.value(),
             guest_max_photo=self.max_photo.value(), guest_pin=self.pin.text(),
             warn_tray=self.warn_tray.value(), warn_ink=self.warn_ink.value(),
             warn_stock=self.warn_stock.value(), whatsapp_on=self.whatsapp_on.isChecked(),

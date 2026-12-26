@@ -93,6 +93,11 @@ FOTOSTATION - Anleitung
    - Beenden: PIN in den Einstellungen festlegen, dann erscheint ein "✕".
    - Schlechter Empfang: Die E-Mail wartet im Postausgang und wird später
      verschickt. Die Gäste bekommen einen Hinweis.
+   - Live-Bild (Einstellungen > Gäste-Bildschirm): Beim Fotografieren "Am PC"
+     sehen sich die Gäste groß auf ihrem Monitor, mit Countdown. Nach der
+     Aufnahme erscheinen die Bilder, nach 12 Sekunden ohne Antippen wieder das
+     Live-Bild. "An der Kamera" (durch den Sucher) gibt es kein Live-Bild.
+     Das Live-Bild läuft dauernd: auf Akku und Wärme der Kamera achten.
 
 9. Vorrat und Meldungen
    - Der CP1500 meldet keinen Füllstand. Das Programm zählt deshalb die an den

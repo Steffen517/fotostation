@@ -17,12 +17,13 @@ from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QFrame, QGridLayout, QHBox
                                QVBoxLayout, QWidget)
 
 from . import core, gallery, mail, printing
-from .widgets import ACCENT, GROUND, INK, button, label, run_bg
+from .widgets import Picture, ACCENT, GROUND, INK, button, label, run_bg
 
 PER_PAGE = 6
 PRINT_SECONDS = 45  # je Blatt, laut Handbuch gut 40 s
 IDLE_MS = 60_000
-PHOTOS, EMAIL, STATUS, PIN = range(4)
+PHOTOS, EMAIL, STATUS, PIN, LIVE = range(5)
+LOOK_MS = 12_000  # so lange bleibt nach einer Aufnahme die Auswahl stehen
 
 STYLE = f"""
 QWidget#guest, QWidget#guest QWidget#page {{ background: {GROUND}; }}
@@ -123,10 +124,13 @@ class GuestWindow(QWidget):
         box.setContentsMargins(24, 18, 24, 24)
         self.stack = QStackedWidget()
         box.addWidget(self.stack)
-        for build in (self._photo_page, self._mail_page, self._status_page, self._pin_page):
+        self.live_was = False  # war das Live-Bild beim letzten Mal möglich?
+        for build in (self._photo_page, self._mail_page, self._status_page, self._pin_page,
+                      self._live_page):
             self.stack.addWidget(build())
         self.idle = QTimer(self, interval=IDLE_MS, singleShot=True, timeout=self._idle)
         self.later = QTimer(self, interval=15_000, singleShot=True, timeout=self._mail_later)
+        self.look = QTimer(self, interval=LOOK_MS, singleShot=True, timeout=self.show_live)
         self.apply()
 
     # ---------- Aufbau ----------
@@ -142,6 +146,8 @@ class GuestWindow(QWidget):
         head.addWidget(label("Tippe auf deine Lieblingsbilder", "title"), 1)
         self.badge = label("Testmodus", "warn", wrap=False)
         head.addWidget(self.badge)
+        self.live_button = big("Live-Bild", self.show_live)
+        head.addWidget(self.live_button)
         self.close_button = big("✕", self.ask_pin)
         self.close_button.setAccessibleName("Gästebildschirm beenden")
         head.addWidget(self.close_button)
@@ -643,6 +649,76 @@ class GuestWindow(QWidget):
             self.pin_typed = ""
             self.pin_label.setText("Falsche PIN")
 
+    # ---------- Live-Bild ----------
+    def _live_page(self):
+        page = self._plain_page()
+        box = QVBoxLayout(page)
+        head = QHBoxLayout()
+        head.addWidget(label("Lächeln!", "title"), 1)
+        self.live_badge = label("Testmodus", "warn", wrap=False)
+        head.addWidget(self.live_badge)
+        self.live_close = big("✕", self.ask_pin)
+        self.live_close.setAccessibleName("Gästebildschirm beenden")
+        head.addWidget(self.live_close)
+        box.addLayout(head)
+        self.live_view = Picture()
+        self.live_view.setMinimumSize(240, 160)
+        box.addWidget(self.live_view, 1)
+        self.photos_button = big("Bilder ansehen", self.show_photos, "primary")
+        box.addWidget(self.photos_button)
+        return page
+
+    def live_possible(self) -> bool:
+        return self.host.settings.guest_live and not self.host.camera_mode()
+
+    def wants_live(self) -> bool:
+        return self.isVisible() and self.stack.currentIndex() == LIVE
+
+    def _free(self) -> bool:
+        """Kein Gast ist gerade mit Auswahl, E-Mail oder Druck beschäftigt."""
+        return not self.busy and not self.order and self.stack.currentIndex() in (PHOTOS, LIVE)
+
+    def show_live(self):
+        if self.live_possible() and self._free():
+            self.look.stop()
+            self.stack.setCurrentIndex(LIVE)
+
+    def show_photos(self):
+        self.look.stop()
+        self.page = 0
+        self.stack.setCurrentIndex(PHOTOS)
+        self.refresh()
+
+    def live_changed(self):
+        possible = self.live_possible()
+        self.live_button.setVisible(possible)
+        if not possible:
+            self.look.stop()
+            self.live_view.set_image(None)
+            if self.stack.currentIndex() == LIVE:
+                self.stack.setCurrentIndex(PHOTOS)
+        elif not self.live_was:
+            self.show_live()
+        self.live_was = possible
+
+    def live_frame(self, image):
+        self.live_view.mirror = self.host.settings.guest_live_mirror
+        self.live_view.message = "" if image else "Die Kamera ist gleich bereit."
+        self.live_view.set_image(image)
+
+    def countdown(self, text: str):
+        if text:
+            self.show_live()
+        self.live_view.overlay = text
+        self.live_view.update()
+
+    def new_photo(self):
+        """Nach der Aufnahme die Bilder zeigen, später zurück zum Live-Bild."""
+        self.live_view.overlay = ""
+        if self.stack.currentIndex() == LIVE:
+            self.show_photos()
+            self.look.start()
+
     def reset(self):
         """Nichts vom letzten Gast bleibt stehen."""
         if self.busy:
@@ -655,6 +731,7 @@ class GuestWindow(QWidget):
         self.page = 0
         self.stack.setCurrentIndex(PHOTOS)
         self.refresh()
+        self.show_live()
 
     def resizeEvent(self, event):
         """Hochkant: Bestellung unter die Bilder. Kleine Monitore: alles etwas enger."""
@@ -687,6 +764,8 @@ class GuestWindow(QWidget):
         s = self.host.settings
         self.badge.setVisible(s.test_mode)
         self.close_button.setVisible(bool(s.guest_pin))  # ohne PIN nur am Bediener-Bildschirm
+        self.live_close.setVisible(bool(s.guest_pin))
+        self.live_badge.setVisible(s.test_mode)
         if not self.busy:
             for photo, copies in self.order.items():
                 if s.guest_max_photo:
@@ -694,8 +773,10 @@ class GuestWindow(QWidget):
             if self.stack.currentIndex() == EMAIL and (not s.guest_mail or mail.sender_problem(s)):
                 self.stack.setCurrentIndex(PHOTOS)
         self.refresh()
+        self.live_changed()
 
     def touched(self):
+        self.look.stop()  # wer tippt, bleibt auf der Auswahl
         self.idle.start()
 
     def _idle(self):

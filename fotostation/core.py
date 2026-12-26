@@ -60,6 +60,8 @@ class Settings:
     guest_screen: bool = False  # Gästebildschirm auf dem zweiten Monitor
     guest_print: bool = True
     guest_mail: bool = True
+    guest_live: bool = True  # Live-Bild auf dem Gästebildschirm (nur beim Fotografieren am PC)
+    guest_live_mirror: bool = True  # wie im Spiegel
     guest_max_order: int = 0  # Abzüge je Bestellung, 0 = ohne Grenze
     guest_max_photo: int = 0  # Abzüge je Foto, 0 = ohne Grenze
     guest_pin: str = ""
