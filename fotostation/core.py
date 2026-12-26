@@ -57,6 +57,18 @@ class Settings:
     mail_text: str = "Hallo,\n\nanbei dein Foto. Viel Freude damit!\n\nViele Grüße"
     caption: str = ""
     capture_mode: str = "pc"  # pc (Live-Bild) | kamera (durch den Sucher)
+    guest_screen: bool = False  # Gästebildschirm auf dem zweiten Monitor
+    guest_print: bool = True
+    guest_mail: bool = True
+    guest_max_order: int = 0  # Abzüge je Bestellung, 0 = ohne Grenze
+    guest_max_photo: int = 0  # Abzüge je Foto, 0 = ohne Grenze
+    guest_pin: str = ""
+    warn_tray: int = 4  # 0 = erst melden, wenn leer
+    warn_ink: int = 6
+    warn_stock: int = 20
+    whatsapp_on: bool = False
+    whatsapp_phone: str = ""
+    alert_mail: bool = False
 
     def archive_path(self) -> Path:
         if self.archive_folder:
@@ -217,6 +229,15 @@ def on_postcard(sheet: Image.Image) -> Image.Image:
             d.line([(px + sx * 8, py), (px + sx * 60, py)], fill="black", width=2)
             d.line([(px, py + sy * 8), (px, py + sy * 60)], fill="black", width=2)
     return page
+
+
+def make_sheet(result: Image.Image, fmt: str, layout: str, caption: str,
+               marks: bool) -> tuple[Image.Image, str, bool]:
+    """Druckblatt, Papierformat und ob randlos gedruckt wird."""
+    sheet = render_sheet(result, fmt, layout, caption)
+    if fmt in ("karte", "quad") and marks:
+        return on_postcard(sheet), "quer", False
+    return sheet, fmt, True
 
 
 def mail_image(photo: Image.Image, size_key: str) -> Image.Image:

@@ -3,17 +3,83 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from PySide6.QtCore import QRegularExpression, Qt, Signal
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit,
                                QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from . import mail, printing
+from . import mail, notify, printing, supplies
 from .core import Settings
 from .version import __version__
 from .widgets import button, label, run_bg
 
 
+def number(value: int, maximum=9999, special="") -> QSpinBox:
+    box = QSpinBox()
+    box.setRange(0, maximum)
+    if special:
+        box.setSpecialValueText(special)
+    box.setValue(value)
+    return box
+
+
+class SupplyDialog(QDialog):
+    """Was noch da ist. Geschätzt, weil der Drucker keinen Füllstand meldet."""
+
+    def __init__(self, state: supplies.Supplies, settings: Settings, parent=None):
+        super().__init__(parent)
+        self.state = state
+        self.changed: set = set()  # nur das wird gespeichert; Gäste drucken evtl. währenddessen
+        self.setWindowTitle("Vorrat")
+        box = QVBoxLayout(self)
+        box.addWidget(label("Gezählt werden die an den Drucker übergebenen Blätter. Nach einem "
+                            "Papierstau oder Fehldruck die Zahlen hier anpassen.", "note"))
+        form = QFormLayout()
+        box.addLayout(form)
+        self.tray = number(state.tray, supplies.TRAY_SIZE)
+        self.ink = number(state.ink, 999)
+        self.size = QComboBox()
+        for n, text in zip(supplies.INK_SIZES, ("36 Drucke (KP-108IN)", "54 Drucke (RP-108)")):
+            self.size.addItem(text, n)
+        self.size.setCurrentIndex(max(0, self.size.findData(state.ink_size)))
+        self.total = number(state.total)
+        form.addRow("Blätter im Papierfach", self.tray)
+        form.addRow("Drucke in der Farbkassette", self.ink)
+        form.addRow("Kassettengröße", self.size)
+        form.addRow("Blätter im Vorrat (mit Fach)", self.total)
+        for name in ("tray", "ink", "total"):
+            getattr(self, name).valueChanged.connect(lambda _, name=name: self.changed.add(name))
+        self.size.currentIndexChanged.connect(lambda _: self.changed.add("ink_size"))
+        row = QHBoxLayout()
+        row.addWidget(button("Papier nachgelegt", self.refill))
+        row.addWidget(button("Neue Farbkassette", self.cassette))
+        box.addLayout(row)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(button("Abbrechen", self.reject, "outline"))
+        row.addWidget(button("Speichern", self.accept, "primary"))
+        box.addLayout(row)
+        self.setMinimumWidth(440)
+
+    def refill(self):
+        self.tray.setValue(supplies.TRAY_SIZE)
+        self.total.setValue(max(self.total.value(), supplies.TRAY_SIZE))
+        self.changed.add("tray")
+
+    def cassette(self):
+        self.ink.setValue(self.size.currentData())
+        self.changed.add("ink")
+
+    def apply(self):
+        for name in self.changed:
+            box = self.size if name == "ink_size" else getattr(self, name)
+            setattr(self.state, name, box.currentData() if name == "ink_size" else box.value())
+
+
 class SettingsDialog(QDialog):
+    supplies_requested = Signal()
+
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
         self.original = settings
@@ -98,10 +164,57 @@ class SettingsDialog(QDialog):
         self.overscan.setSuffix(" %")
         self.overscan.setValue(s.overscan)
         form.addRow("Randlos vergrößern um", self.overscan)
-        self.paper = QSpinBox()
-        self.paper.setRange(0, 999)
-        self.paper.setValue(s.paper_left)
-        form.addRow("Restliche Blätter", self.paper)
+
+        # --- Gäste ---
+        form = self._tab(tabs, "Gäste-Bildschirm")
+        self.guest_screen = self._check(form, "Auf dem zweiten Monitor anzeigen", s.guest_screen)
+        self.guest_print = self._check(form, "Gäste dürfen drucken", s.guest_print)
+        self.guest_mail = self._check(form, "Gäste dürfen E-Mails senden", s.guest_mail)
+        self.max_order = number(s.guest_max_order, special="ohne Grenze")
+        form.addRow("Höchstens Abzüge pro Bestellung", self.max_order)
+        form.addRow("", label("Empfehlung: 4. Ein Blatt dauert gut 40 Sekunden.", "note"))
+        self.max_photo = number(s.guest_max_photo, special="ohne Grenze")
+        form.addRow("Höchstens Abzüge pro Foto", self.max_photo)
+        form.addRow("", label("Empfehlung: 2.", "note"))
+        self.pin = QLineEdit(s.guest_pin)
+        self.pin.setMaxLength(8)
+        self.pin.setValidator(QRegularExpressionValidator(QRegularExpression(r"\d*"), self.pin))
+        self.pin.setPlaceholderText("Ziffern")
+        form.addRow("PIN zum Beenden", self.pin)
+        form.addRow("", label("Mit PIN erscheint auf dem Gästebildschirm ein ✕ zum Beenden. Ohne "
+                              "PIN lässt er sich nur hier abschalten. Die Gäste sehen die Fotos seit "
+                              "dem letzten „Neue Gäste“.", "note"))
+
+        # --- Vorrat und Meldungen ---
+        form = self._tab(tabs, "Vorrat und Meldungen")
+        form.addRow("", button("Vorrat ansehen und ändern", self.supplies_requested.emit))
+        self.warn_tray = number(s.warn_tray)
+        form.addRow("Melden: Papierfach ab", self.warn_tray)
+        form.addRow("", label("Empfehlung: 4 Blatt (das Fach fasst 18).", "note"))
+        self.warn_ink = number(s.warn_ink)
+        form.addRow("Melden: Farbkassette ab", self.warn_ink)
+        form.addRow("", label("Empfehlung: 6 Drucke.", "note"))
+        self.warn_stock = number(s.warn_stock)
+        form.addRow("Melden: Papiervorrat ab", self.warn_stock)
+        form.addRow("", label("Empfehlung: 20 Blatt. Bei 0 wird erst gemeldet, wenn nichts mehr da ist.", "note"))
+        self.whatsapp_on = self._check(form, "Per WhatsApp melden (CallMeBot)", s.whatsapp_on)
+        self.phone = QLineEdit(s.whatsapp_phone)
+        self.phone.setPlaceholderText("+49 …")
+        form.addRow("Deine Handynummer", self.phone)
+        self.whatsapp_key = QLineEdit()
+        self.whatsapp_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.whatsapp_key.setPlaceholderText("leer = gespeicherten Schlüssel behalten")
+        form.addRow("CallMeBot-Schlüssel", self.whatsapp_key)
+        form.addRow("", label("Einmalig: auf callmebot.com die aktuelle Bot-Nummer nachsehen, als "
+                              "Kontakt speichern und ihr per WhatsApp „I allow callmebot to send me "
+                              "messages“ schicken. Die Antwort enthält den Schlüssel. CallMeBot ist "
+                              "ein fremder, kostenloser Dienst ohne Garantie; Nummer und "
+                              "Meldungstext laufen darüber.", "note"))
+        self.alert_mail = self._check(form, "Auch per E-Mail an die Absender-Adresse melden", s.alert_mail)
+        self.whatsapp_button = button("Testnachricht senden", self.send_whatsapp_test)
+        form.addRow("", self.whatsapp_button)
+        self.whatsapp_result = label("", "note")
+        form.addRow("", self.whatsapp_result)
 
         self.wants_update = False
         buttons = QHBoxLayout()
@@ -144,9 +257,11 @@ class SettingsDialog(QDialog):
         edit.setPlaceholderText("Standard" if "speichern" in title else "")
 
         def choose():
-            path = QFileDialog.getExistingDirectory(self, title, edit.text())
-            if path:
-                edit.setText(path)
+            dialog = QFileDialog(self, title, edit.text())
+            dialog.setFileMode(QFileDialog.FileMode.Directory)
+            dialog.setWindowModality(Qt.WindowModality.WindowModal)
+            if dialog.exec():
+                edit.setText(dialog.selectedFiles()[0])
 
         row = QHBoxLayout()
         row.addWidget(edit, 1)
@@ -172,7 +287,31 @@ class SettingsDialog(QDialog):
             camera=self.camera.currentData(), digicam_url=self.url.text().strip(),
             watch_folder=self.watch.text().strip(), archive_folder=self.archive.text().strip(),
             printer=self.printer.currentData(), overscan=self.overscan.value(),
-            paper_left=self.paper.value())
+            guest_screen=self.guest_screen.isChecked(), guest_print=self.guest_print.isChecked(),
+            guest_mail=self.guest_mail.isChecked(), guest_max_order=self.max_order.value(),
+            guest_max_photo=self.max_photo.value(), guest_pin=self.pin.text(),
+            warn_tray=self.warn_tray.value(), warn_ink=self.warn_ink.value(),
+            warn_stock=self.warn_stock.value(), whatsapp_on=self.whatsapp_on.isChecked(),
+            whatsapp_phone=self.phone.text().strip(), alert_mail=self.alert_mail.isChecked())
+
+    def _check(self, form, text, value) -> QCheckBox:
+        box = QCheckBox(text)
+        box.setChecked(value)
+        form.addRow("", box)
+        return box
+
+    def send_whatsapp_test(self):
+        phone = self.phone.text()
+        key = self.whatsapp_key.text().strip() or notify.load_key()
+        self.whatsapp_button.setEnabled(False)
+        self.whatsapp_result.setText("Sende …")
+
+        def finish(text):
+            self.whatsapp_button.setEnabled(True)
+            self.whatsapp_result.setText(text)
+
+        run_bg(lambda: notify.send_whatsapp(phone, key, "Fotostation: Testnachricht"),
+               lambda _: finish("An CallMeBot übergeben. Bitte am Handy nachsehen."), finish)
 
     def send_test(self):
         """Prüft Anmeldung und Versand wirklich, auch im Testmodus."""

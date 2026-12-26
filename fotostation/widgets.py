@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QLabel, QPushButton,
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QLabel, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from .core import Crop, crop_window
@@ -47,6 +47,39 @@ QListWidget::item:selected {{ border-color: {ACCENT}; background: #fbe6f0; color
 """
 
 
+def message_box(parent, title: str, text: str, buttons=("OK",), icon=QMessageBox.Icon.Warning) -> int:
+    """Meldung, die nur dieses Fenster sperrt, nicht den Gästebildschirm. Ergebnis: Nummer des Knopfs."""
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setIcon(icon)
+    box.setText(text)
+    made = [box.addButton(t, QMessageBox.ButtonRole.RejectRole if t in ("Abbrechen", "Nein", "Schließen")
+                          else QMessageBox.ButtonRole.ActionRole) for t in buttons]
+    box.setWindowModality(Qt.WindowModality.WindowModal)
+    box.exec()
+    clicked = box.clickedButton()
+    return made.index(clicked) if clicked in made else -1
+
+
+def use_light_theme(app) -> None:
+    """Immer hell: im Windows-Dunkelmodus wären sonst Felder schwarz mit schwarzer Schrift."""
+    if hasattr(app.styleHints(), "setColorScheme"):  # ab Qt 6.8, auch für die Titelleiste
+        app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    palette = QPalette()
+    roles = QPalette.ColorRole
+    for role, color in ((roles.Window, "#ffffff"), (roles.WindowText, INK), (roles.Base, "#ffffff"),
+                        (roles.AlternateBase, GROUND), (roles.Text, INK), (roles.Button, "#ececf0"),
+                        (roles.ButtonText, INK), (roles.ToolTipBase, "#ffffff"), (roles.ToolTipText, INK),
+                        (roles.PlaceholderText, "#6b6d78"), (roles.Highlight, ACCENT),
+                        (roles.HighlightedText, "#ffffff"), (roles.BrightText, "#ffffff"),
+                        (roles.Light, "#ffffff"), (roles.Midlight, "#ececf0"), (roles.Mid, "#b9bbc4"),
+                        (roles.Dark, "#858793"), (roles.Shadow, "#4b4d57"), (roles.Link, ACCENT)):
+        palette.setColor(role, QColor(color))
+    for role in (roles.WindowText, roles.Text, roles.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#8b8d97"))
+    app.setPalette(palette)
+
+
 class _Signals(QObject):
     done = Signal(object)
     failed = Signal(str)
@@ -61,7 +94,7 @@ class _Task(QRunnable):
         try:
             result = self.fn()
         except Exception as e:  # Fehler immer an die Oberfläche melden
-            self.signals.failed.emit(str(e))
+            self.signals.failed.emit(str(e) or type(e).__name__)  # nie ein leerer Text
         else:
             self.signals.done.emit(result)
 
@@ -69,7 +102,19 @@ class _Task(QRunnable):
 _running: set = set()
 
 
-def run_bg(fn, done=None, failed=None):
+_slow = None
+
+
+def slow_pool() -> QThreadPool:
+    """Für E-Mail und WhatsApp, damit schwacher Empfang das Drucken nicht aufhält."""
+    global _slow
+    if _slow is None:
+        _slow = QThreadPool()
+        _slow.setMaxThreadCount(2)
+    return _slow
+
+
+def run_bg(fn, done=None, failed=None, pool=None):
     """fn im Hintergrund ausführen; done/failed laufen im Oberflächen-Thread."""
     task = _Task(fn)
     _running.add(task.signals)
@@ -82,7 +127,7 @@ def run_bg(fn, done=None, failed=None):
 
     relay = _Relay(holder, lambda v: finish(done, v), lambda e: finish(failed, e))
     holder.relay = relay
-    QThreadPool.globalInstance().start(task)
+    (pool or QThreadPool.globalInstance()).start(task)
 
 
 class _Relay(QObject):

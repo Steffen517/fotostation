@@ -66,5 +66,40 @@ FOTOSTATION - Anleitung
    - Auf der Seite "Ausgeben" alle gewählten Fotos drucken und/oder senden.
    - Die Auswahl zeigt die Fotos von gestern und heute.
 
+8. Gästebildschirm (zweiter Monitor mit Touch)
+   - Monitor anschließen, in Windows mit Windows-Taste + P "Erweitern" wählen.
+     Das Bedienfenster bleibt auf dem ersten Monitor.
+   - Einstellungen > Gäste-Bildschirm: "Auf dem zweiten Monitor anzeigen".
+   - Gäste sehen nur die Fotos, die seit dem letzten "Neue Gäste" aufgenommen
+     wurden (bzw. seit dem Programmstart).
+   - Dort tippen sie Bilder an, wählen die Anzahl, drucken oder senden sie per
+     E-Mail. Drucken und E-Mail lassen sich einzeln sperren.
+   - Höchstzahlen je Bestellung und je Foto: frei einstellbar, "ohne Grenze"
+     ist möglich. Gäste drucken immer randlos, ohne Schriftzug.
+   - Beenden: PIN in den Einstellungen festlegen, dann erscheint ein "✕".
+   - Schlechter Empfang: Die E-Mail wartet im Postausgang und wird später
+     verschickt. Die Gäste bekommen einen Hinweis.
+
+9. Vorrat und Meldungen
+   - Der CP1500 meldet keinen Füllstand. Das Programm zählt deshalb die an den
+     Drucker übergebenen Blätter (nicht im Testmodus). Die Zahlen sind
+     Schätzwerte.
+   - Nach dem Nachfüllen: "Vorrat ansehen" > "Papier nachgelegt" oder
+     "Neue Farbkassette" > Speichern. Beim ersten Mal dort den echten Bestand
+     und die Kassettengröße eintragen.
+   - Einstellungen > Vorrat und Meldungen: ab welchem Rest gewarnt wird.
+     Jede Unterschreitung wird einmal gemeldet.
+   - WhatsApp über den fremden, kostenlosen Dienst CallMeBot (ohne Garantie,
+     nur für den privaten Gebrauch):
+       1. Auf https://www.callmebot.com die aktuelle Bot-Nummer nachsehen und
+          als Kontakt speichern. Ist der Bot voll, später erneut versuchen.
+       2. Ihr per WhatsApp schreiben: I allow callmebot to send me messages
+       3. Den Schlüssel aus der Antwort mit deiner Handynummer in den
+          Einstellungen eintragen, dann "Testnachricht senden".
+   - Zusätzlich oder ersatzweise: Meldung per E-Mail an die Absender-Adresse.
+   - Beides braucht Internet. Die Warnung im Programm erscheint immer.
+   - Ein leeres Fach oder eine leere Kassette, die der Drucker erst während des
+     Drucks bemerkt, sieht man nur am Drucker.
+
 Fotos werden unter Bilder\Fotostation\<Datum> gespeichert.
 Bei Problemen: %LOCALAPPDATA%\Fotostation\fehler.log

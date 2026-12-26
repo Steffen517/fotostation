@@ -142,7 +142,7 @@ class Outbox:
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
 
-    def add(self, to: str, subject: str, text: str, images: list[Path], test: bool) -> None:
+    def add(self, to: str, subject: str, text: str, images: list[Path], test: bool) -> Path:
         final = self.root / f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
         tmp = final.with_suffix(".neu")
         tmp.mkdir()
@@ -154,6 +154,7 @@ class Outbox:
                                        "images": names, "error": "", "test": test, "stopped": False,
                                        "tries": 0, "not_before": 0})
         tmp.rename(final)
+        return final
 
     def items(self) -> list[tuple[Path, dict]]:
         out = []

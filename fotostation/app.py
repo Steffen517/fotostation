@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 import traceback
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -14,10 +14,12 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from . import camera, core, gallery, mail, printing, update
-from .settings_dialog import SettingsDialog
+from . import camera, core, gallery, mail, notify, printing, supplies, update
+from .guest import GuestWindow
+from .settings_dialog import SettingsDialog, SupplyDialog
 from .version import __version__
-from .widgets import STYLE, Choice, CropView, Picture, button, label, panel, run_bg
+from .widgets import (STYLE, Choice, CropView, Picture, button, label, message_box, panel,
+                      run_bg, slow_pool, use_light_theme)
 
 STEPS = ["Aufnehmen", "Zuschneiden", "Ausgeben", "Fertig"]
 
@@ -45,6 +47,13 @@ class Window(QMainWindow):
         self.fresh = 0  # neue Fotos von der Kamera, noch nicht angesehen
         self.busy = False
         self.sending = False
+        self.send_again = False
+        self.supplies = supplies.load(self.settings)
+        self.guest_photos: list = []  # nur die aktuell aufgenommenen, für den Gästebildschirm
+        self.guest = None
+        self.warning = ""
+        self.alerts: list = []  # [Text, Versuche] für WhatsApp
+        self.alerting = False
         self.count = 0
         self.timer_seconds = 3
         self.setWindowTitle(f"Fotostation {__version__}")
@@ -58,6 +67,7 @@ class Window(QMainWindow):
         box = QVBoxLayout(root)
         box.setContentsMargins(0, 0, 0, 0)
         box.addWidget(self._header())
+        box.addWidget(self._banner())
         self.stack = QStackedWidget()
         box.addWidget(self.stack, 1)
         for build in (self._capture_page, self._crop_page, self._output_page, self._done_page):
@@ -66,7 +76,7 @@ class Window(QMainWindow):
         self.countdown = QTimer(self, interval=1000, timeout=self._tick)
         self.live = QTimer(self, interval=100, timeout=self._live_tick)
         self.watch = QTimer(self, interval=1000, timeout=self._watch_tick)
-        self.retry = QTimer(self, interval=60_000, timeout=self.send_outbox)
+        self.retry = QTimer(self, interval=60_000, timeout=self._minute_tick)
         self.tether = QTimer(self, interval=400, timeout=self._tether_tick)
         self.live_busy = False
         self.shown_problem = ""
@@ -80,6 +90,12 @@ class Window(QMainWindow):
         self.go(0)
         self._recover()
         self.send_outbox()
+        self._show_supplies()
+        screens = QApplication.instance()
+        screens.screenAdded.connect(self._screens_changed)
+        screens.screenRemoved.connect(self._screen_removed)
+        screens.primaryScreenChanged.connect(self._screens_changed)
+        QTimer.singleShot(0, self._place_guest)
         if update.can_update():
             run_bg(update.check, self._update_found, lambda _: None)  # still, ohne Internet egal
 
@@ -118,6 +134,17 @@ class Window(QMainWindow):
         row.addWidget(button("Einstellungen", self.open_settings, "outline"))
         return head
 
+    def _banner(self):
+        self.banner = QFrame()
+        self.banner.setObjectName("header")
+        row = QHBoxLayout(self.banner)
+        row.setContentsMargins(16, 0, 16, 8)
+        self.banner_text = label("", "warn")
+        row.addWidget(self.banner_text, 1)
+        row.addWidget(button("Vorrat", self.open_supplies))
+        self.banner.hide()
+        return self.banner
+
     def _page(self):
         page = QWidget()
         page.setObjectName("page")
@@ -155,6 +182,15 @@ class Window(QMainWindow):
                              "die Fotos kommen über das Kabel an.")
         self.mode.changed.connect(self.set_mode)
         box.addWidget(self.mode)
+        self.guest_controls = QWidget()
+        self.guest_controls.setObjectName("inner")
+        guests = QVBoxLayout(self.guest_controls)
+        guests.setContentsMargins(0, 0, 0, 0)
+        self.guest_info = label("", "note")
+        guests.addWidget(self.guest_info)
+        guests.addWidget(button("Neue Gäste", self.new_guests, "outline"))
+        box.addWidget(self.guest_controls)
+        self.guest_controls.hide()
         self.gallery_button = button("", self.toggle_gallery, "outline")
         box.addWidget(self.gallery_button)
 
@@ -208,6 +244,7 @@ class Window(QMainWindow):
         side_box.addWidget(self.edit_button)
 
         box.addWidget(button("Vorhandene Fotos öffnen", self.open_photo, "outline"))
+        box.addWidget(button("Vorrat ansehen", self.open_supplies))
         box.addStretch()
         return page
 
@@ -370,6 +407,8 @@ class Window(QMainWindow):
             index = self.stack.currentIndex()
         if self.stack.currentIndex() == 1 and self.current:
             self.current.save()
+            if index != 1 and self.guest:
+                self.guest.refresh()
         self.countdown.stop() if hasattr(self, "countdown") else None
         if index == 0 and self.order_done:  # Auswahl und Empfänger gehören zum alten Auftrag
             self._reset_order()
@@ -557,6 +596,8 @@ class Window(QMainWindow):
         self.shown_problem = ""
         self._capture_layout()
         self._update_status()
+        if self.guest:
+            self.guest.apply()
 
     def _update_status(self):
         cam, settings = self.camera, self.settings
@@ -570,20 +611,32 @@ class Window(QMainWindow):
 
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)  # Gäste können weitermachen
+        dialog.supplies_requested.connect(lambda: self.open_supplies(dialog))
+        before = dialog.result_settings()
         accepted = dialog.exec()
         if dialog.wants_update:
             QTimer.singleShot(0, self.check_update)
         if not accepted:
             return
         old = self.settings
-        self.settings = dialog.result_settings()
+        # nur Geändertes übernehmen: z. B. Beenden per PIN bei offenem Dialog bleibt erhalten
+        after = dialog.result_settings()
+        self.settings = replace(self.settings, **{
+            f.name: getattr(after, f.name) for f in fields(after)
+            if getattr(after, f.name) != getattr(before, f.name)})
         core.save_settings(self.settings)
         password = dialog.password.text()
         if password:
             user = self.settings.smtp_user or self.settings.sender_email
             if not mail.save_password(user, password):
-                QMessageBox.warning(self, "Passwort", "Das Passwort konnte nicht dauerhaft gespeichert "
-                                    "werden und gilt nur bis zum Beenden.")
+                message_box(self, "Passwort", "Das Passwort konnte nicht dauerhaft gespeichert "
+                            "werden und gilt nur bis zum Beenden.")
+        key = dialog.whatsapp_key.text().strip()
+        if key and not notify.save_key(key):
+            message_box(self, "WhatsApp", "Der Schlüssel konnte nicht dauerhaft gespeichert "
+                        "werden und gilt nur bis zum Beenden.")
+
         def source(s):  # nur was die Bildquelle wirklich betrifft
             extra = {"ordner": (s.watch_folder, s.archive_folder), "digicam": s.digicam_url}
             return s.camera, extra.get(s.camera)
@@ -596,10 +649,14 @@ class Window(QMainWindow):
             self.grid_list.clear()
             self.photos = gallery.load_recent(self.settings)
             self.current = None
+            self.guest_photos = []
             for photo in list(self.photos):
                 self._add_item(photo)
         self._apply_settings()
         self.go(self.stack.currentIndex() if self.stack.currentIndex() != 3 else 0)
+        self._show_supplies()
+        self._check_supplies()
+        self._place_guest()
 
     # ---------- Kamera ----------
     def _release_camera(self, cam):
@@ -670,18 +727,20 @@ class Window(QMainWindow):
             self._gallery_info()
             self._show(self.stack.currentIndex())
 
-    def add_photo(self, path: Path):
+    def add_photo(self, path: Path, guest=True):
         """Foto archivieren und in die Auswahl stellen (ohne die Seite zu wechseln)."""
         try:
-            return self._store(path)
+            return self._store(path, guest)
         except Exception as e:
             self.show_error(f"Das Foto konnte nicht übernommen werden: {e}")
             return None
 
-    def _store(self, path: Path):
+    def _store(self, path: Path, guest=True):
         photo = gallery.add(self.settings, path)
         self.photos.append(photo)
-        self._add_item(photo)
+        if self._add_item(photo) is not None and guest:
+            self.guest_photos.append(photo)
+            self._guests_changed()
         return photo
 
     def _recover(self):
@@ -697,7 +756,7 @@ class Window(QMainWindow):
                 path.replace(path.with_suffix(".defekt"))
                 continue
             try:
-                self._store(path)
+                self._store(path, guest=False)
             except Exception as e:  # z. B. Speicherordner fehlt: beim nächsten Start erneut
                 message = f"Ein Foto der Kamera wartet noch und konnte nicht gespeichert werden: {e}"
                 QTimer.singleShot(0, lambda m=message: self.show_error(m))
@@ -766,12 +825,15 @@ class Window(QMainWindow):
         if self.busy:
             return
         self.countdown.stop()
-        paths, _ = QFileDialog.getOpenFileNames(self, "Fotos öffnen", str(self.settings.archive_path()),
-                                                "Bilder (*.jpg *.jpeg *.png)")
+        dialog = QFileDialog(self, "Fotos öffnen", str(self.settings.archive_path()),
+                             "Bilder (*.jpg *.jpeg *.png)")
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)  # Gäste können weitermachen
+        paths = dialog.selectedFiles() if dialog.exec() else []
         if len(paths) == 1:
-            self.take(Path(paths[0]))
+            self.take(Path(paths[0]), guest=False)
             return
-        added = [p for p in (self.add_photo(Path(x)) for x in paths) if p]
+        added = [p for p in (self.add_photo(Path(x), guest=False) for x in paths) if p]
         for item in self._items():
             if item.data(Qt.ItemDataRole.UserRole) in added:
                 item.setSelected(True)
@@ -781,9 +843,9 @@ class Window(QMainWindow):
         self.shoot_button.setEnabled(self.camera.has_shutter)
         self._capture_layout()
 
-    def take(self, path: Path):
+    def take(self, path: Path, guest=True):
         """Ein neues Foto: nur dieses auswählen und zum Zuschnitt wechseln."""
-        photo = self.add_photo(path)
+        photo = self.add_photo(path, guest)
         if photo is None:
             return
         self._new_order()
@@ -848,11 +910,8 @@ class Window(QMainWindow):
 
     def _sheet(self, photo, result):
         """Druckblatt, Papierformat und ob randlos gedruckt wird."""
-        fmt = photo.crop.format
-        sheet = core.render_sheet(result, fmt, self.layout_choice.value(), self.caption.text())
-        if fmt in ("karte", "quad") and self.marks.isChecked():
-            return core.on_postcard(sheet), "quer", False
-        return sheet, fmt, True
+        return core.make_sheet(result, photo.crop.format, self.layout_choice.value(),
+                               self.caption.text(), self.marks.isChecked())
 
     def _load_output(self):
         try:
@@ -889,8 +948,8 @@ class Window(QMainWindow):
         again = ", schon einmal gedruckt" if self.current.printed else ""
         self.sheet_info.setText(f"Foto {place} von {len(chosen)} · {w} × {h} mm{again}")
         total = sum(p.copies for p in chosen)
-        left = self.settings.paper_left
-        warn = " Bitte Papier nachlegen." if total > min(left, 18) else ""
+        left = self.supplies.total
+        warn = " Bitte Papier nachlegen." if total > min(left, self.supplies.tray) else ""
         self.paper_label.setText(f"Zusammen {total} Blätter, noch etwa {left} im Vorrat.{warn}")
 
     def _check_output(self):
@@ -947,13 +1006,11 @@ class Window(QMainWindow):
                     print_note = printing.print_sheet(self.settings, sheet, fmt, photo.copies, borderless)
                 except Exception as e:
                     problem = f"Nicht alles gedruckt: {e}"
+                    self.alert("Fotostation: Druckfehler. Bitte am Drucker und PC nachsehen.")
                 else:
                     self.printed_now.add(photo)  # beim Wiederholen überspringen
                     sheets += photo.copies
-                    if not self.settings.test_mode:
-                        photo.printed += photo.copies
-                        photo.save()
-                        self._remember(paper_left=max(0, self.settings.paper_left - photo.copies))
+                    self.printed(photo, photo.copies, self.settings.test_mode)
         if printing_on:
             if problem:
                 self.print_state.setText(f"{sheets} Blätter übergeben. {problem}")
@@ -972,6 +1029,7 @@ class Window(QMainWindow):
             except Exception as e:
                 problem = True
                 self.mail_state.setText(f"E-Mail nicht vorbereitet: {e}")
+        self._check_supplies()
         self._refresh_items()
         self.done_title.setText("Bitte prüfen" if problem else "Fertig")
         self.order_done = not problem
@@ -997,10 +1055,13 @@ class Window(QMainWindow):
                                 self.settings.test_mode)
 
     def send_outbox(self):
-        if self.sending or not self.outbox.items():
+        if self.sending:
+            self.send_again = True  # danach noch einmal
             self._outbox_buttons()
             return
-        if mail.sender_problem(self.settings):
+        if not self.outbox.items() or mail.sender_problem(self.settings):
+            if self.guest:
+                self.guest.mail_result()
             self._outbox_buttons()
             return
         self.sending = True
@@ -1017,12 +1078,17 @@ class Window(QMainWindow):
             if text:
                 self.mail_state.setText(" ".join(text))
             self._outbox_buttons()
+            if self.guest:
+                self.guest.mail_result()
+            if self.send_again:
+                self.send_again = False
+                self.send_outbox()
 
         def failed(message):
             self.sending = False
             self.mail_state.setText(message)
 
-        run_bg(lambda: self.outbox.process(settings), done, failed)
+        run_bg(lambda: self.outbox.process(settings), done, failed, slow_pool())
 
     def _outbox_buttons(self):
         count = len(self.outbox.items())
@@ -1038,16 +1104,11 @@ class Window(QMainWindow):
             return
         lines = [f"{d['to']}: {d['error'] or 'wartet auf den Versand'}"
                  + (" (Test-Mail, nur im Testmodus)" if d.get("test") else "") for _, d in items[:8]]
-        box = QMessageBox(self)
-        box.setWindowTitle("Wartende E-Mails")
-        box.setText("\n\n".join(lines))
-        retry = box.addButton("Jetzt senden", QMessageBox.ButtonRole.AcceptRole)
-        drop = box.addButton("Verwerfen", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("Schließen", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() == retry:
+        choice = message_box(self, "Wartende E-Mails", "\n\n".join(lines),
+                             ("Jetzt senden", "Verwerfen", "Schließen"))
+        if choice == 0:
             self.retry_now()
-        elif box.clickedButton() == drop:
+        elif choice == 1:
             self.drop_mails()
 
     def retry_now(self):
@@ -1058,8 +1119,11 @@ class Window(QMainWindow):
     def drop_mails(self):
         if self.sending:
             return
-        answer = QMessageBox.question(self, "Verwerfen", f"{len(self.outbox.items())} wartende E-Mail(s) löschen?")
-        if answer == QMessageBox.StandardButton.Yes:
+        if message_box(self, "Verwerfen", f"{len(self.outbox.items())} wartende E-Mail(s) löschen? "
+                       "Auch die von Gästen werden gelöscht.", ("Löschen", "Abbrechen"),
+                       QMessageBox.Icon.Question) == 0:
+            if self.guest:
+                self.guest.mails_dropped()
             self.outbox.clear()
             self.mail_state.setText("Wartende E-Mails wurden verworfen.")
             self._outbox_buttons()
@@ -1087,19 +1151,18 @@ class Window(QMainWindow):
     def install_update(self):
         if self.updating or not self.release:
             return
-        if self.busy or self.sending or self.countdown.isActive():
+        if self._working():
             self.show_error("Bitte kurz warten, bis Aufnahme und Versand fertig sind.")
             return
-        answer = QMessageBox.question(
-            self, "Update", f"Version {self.release.version} jetzt installieren? "
-            "Die Fotostation wird dabei neu gestartet.")
-        if answer != QMessageBox.StandardButton.Yes:
+        if message_box(self, "Update", f"Version {self.release.version} jetzt installieren? "
+                       "Die Fotostation wird dabei neu gestartet.", ("Installieren", "Abbrechen"),
+                       QMessageBox.Icon.Question) != 0:
             return
         self.updating = True
         self.update_button.setText("Update wird geladen …")
 
         def ready(setup):
-            if self.busy or self.sending or self.countdown.isActive():
+            if self._working():
                 failed("Gerade läuft eine Aufnahme oder ein Versand. Bitte erneut versuchen.")
                 return
             try:
@@ -1107,6 +1170,7 @@ class Window(QMainWindow):
             except OSError as e:
                 failed(str(e))
                 return
+            self._close_guest()
             QApplication.quit()
 
         def failed(message):
@@ -1119,7 +1183,8 @@ class Window(QMainWindow):
 
     def check_update(self):
         if not update.can_update():
-            QMessageBox.information(self, "Update", "Updates gibt es nur im installierten Programm.")
+            message_box(self, "Update", "Updates gibt es nur im installierten Programm.",
+                        icon=QMessageBox.Icon.Information)
             return
 
         def done(release):
@@ -1127,16 +1192,168 @@ class Window(QMainWindow):
             if release:
                 self.install_update()
             else:
-                QMessageBox.information(self, "Update", f"Version {__version__} ist aktuell.")
+                message_box(self, "Update", f"Version {__version__} ist aktuell.",
+                            icon=QMessageBox.Icon.Information)
 
         run_bg(update.check, done, self.show_error)
 
     # ---------- Sonstiges ----------
     def show_error(self, message: str):
-        QMessageBox.warning(self, "Fotostation", message)
+        message_box(self, "Fotostation", message)
+
+    def _working(self) -> bool:
+        return bool(self.busy or self.sending or self.countdown.isActive()
+                    or (self.guest and self.guest.busy))
+
+    # ---------- Gästebildschirm ----------
+    def _guests_changed(self):
+        count = len(self.guest_photos)
+        self.guest_info.setText(f"Gäste sehen {count} Foto{'s' if count != 1 else ''}.")
+        if self.guest:
+            self.guest.refresh()
+
+    def new_guests(self):
+        if self.guest and self.guest.busy:
+            self.show_error("Gerade wird für Gäste gedruckt oder gesendet. Bitte kurz warten.")
+            return
+        self.guest_photos = []
+        if self.guest:
+            self.guest.reset()
+        self._guests_changed()
+
+    def _guest_screen(self, without=None):
+        """Ein Monitor, auf dem nicht der Bediener arbeitet."""
+        own = self.screen()
+        return next((x for x in QApplication.screens() if x is not own and x is not without), None)
+
+    def _place_guest(self, without=None):
+        self.guest_controls.setVisible(self.settings.guest_screen)
+        self._guests_changed()
+        screen = self._guest_screen(without) if self.settings.guest_screen else None
+        if screen is None:
+            if self.guest:
+                self.guest.hide()
+            if self.settings.guest_screen:
+                self.guest_info.setText("Kein zweiter Monitor gefunden. In Windows mit "
+                                        "Windows-Taste + P „Erweitern“ wählen.")
+            return
+        if self.guest is None:
+            self.guest = GuestWindow(self)
+        self.guest.hide()
+        self.guest.setScreen(screen)
+        self.guest.setGeometry(screen.geometry())
+        self.guest.showFullScreen()
+        self.guest.apply()
+
+    def _screens_changed(self, *_):
+        QTimer.singleShot(1000, self._place_guest)
+
+    def _screen_removed(self, screen):
+        if self.guest and self.guest.screen() is screen:
+            self.guest.hide()  # sofort, bevor Windows das Fenster verschiebt
+        QTimer.singleShot(1000, self._place_guest)
+
+    def close_guest_screen(self):
+        self._remember(guest_screen=False)
+        self._place_guest()
+
+    def _close_guest(self):
+        if self.guest:
+            self.guest.allow_close = True
+            self.guest.close()
+
+    def guest_print_finished(self, problem: str):
+        if problem:
+            self.show_warning(f"Druck für Gäste fehlgeschlagen: {problem}")
+            self.alert("Fotostation: Druckfehler beim Druck für Gäste. Bitte am Drucker und PC nachsehen.")
+        elif self.warning.startswith("Druck für Gäste"):
+            self.warning = ""
+        self._check_supplies()
+
+    # ---------- Vorrat und Meldungen ----------
+    def printed(self, photo, copies: int, test: bool):
+        """Einzige Stelle, an der gedruckte Blätter gezählt werden."""
+        if test:
+            return
+        photo.printed += copies
+        photo.save()
+        self.supplies.use(copies)
+        self.supplies.save()
+        self._show_supplies()
+        self._refresh_items()
+
+    def open_supplies(self, parent=None):
+        dialog = SupplyDialog(self.supplies, self.settings, parent or self)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        if dialog.exec():
+            dialog.apply()
+            self.supplies.save()
+            self.warning = ""
+            self._show_supplies()
+            self._check_supplies()
+
+    def show_warning(self, text: str):
+        """Hinweis in der Leiste, ohne den Ablauf zu unterbrechen."""
+        self.warning = text
+        self._show_supplies()
+
+    def _show_supplies(self):
+        low = self.supplies.low(self.settings)
+        lines = [self.warning] if self.warning else []
+        if low:
+            lines.append("Bitte nachfüllen (geschätzt): " + ", ".join(low.values()))
+        self.banner_text.setText("\n".join(lines))
+        self.banner.setVisible(bool(lines))
+
+    def _check_supplies(self):
+        new = self.supplies.newly_low(self.settings)
+        if new:
+            self.alert("Fotostation: Bitte nachfüllen. " + ", ".join(new))
+        self._show_supplies()
+
+    def alert(self, text: str):
+        """Nachricht an den Betreiber; enthält nie Angaben über Gäste."""
+        s = self.settings
+        if s.alert_mail and not mail.sender_problem(s):
+            try:
+                self.outbox.add(s.sender_email, "Fotostation: Meldung", text, [], s.test_mode)
+                self.send_outbox()
+            except OSError as e:
+                self.show_warning(f"Meldung per E-Mail nicht vorbereitet: {e}")
+        if notify.configured(s):
+            self.alerts.append([text, 0])
+            self._send_alerts()
+
+    def _send_alerts(self):
+        if self.alerting or not self.alerts:
+            return
+        self.alerting = True
+        entry, s = self.alerts[0], self.settings
+
+        def done(_):
+            self.alerting = False
+            self.alerts.remove(entry)
+            self._send_alerts()
+
+        def failed(message):  # in einer Minute erneut, höchstens dreimal
+            self.alerting = False
+            entry[1] += 1
+            if entry[1] >= 3:
+                self.alerts.remove(entry)
+                self.show_warning(f"WhatsApp-Meldung nicht gesendet: {message}")
+
+        run_bg(lambda: notify.send_whatsapp(s.whatsapp_phone, notify.load_key(), entry[0]), done, failed,
+               slow_pool())
+
+    def _minute_tick(self):
+        self.send_outbox()
+        self._send_alerts()
 
     def eventFilter(self, obj, event):
         """Leertaste löst aus; das Mausrad verstellt nichts ohne vorherigen Klick."""
+        if (self.guest and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.TouchBegin)
+                and isinstance(obj, QWidget) and obj.window() is self.guest):
+            self.guest.touched()
         if isinstance(obj, (QAbstractSpinBox, QComboBox, QSlider)):
             if event.type() == QEvent.Type.Polish:
                 obj.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1151,15 +1368,27 @@ class Window(QMainWindow):
             return True
         return super().eventFilter(obj, event)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, "_screen_watch", False) and self.windowHandle():
+            self._screen_watch = True  # Bedienfenster auf den anderen Monitor gezogen
+            self.windowHandle().screenChanged.connect(self._screens_changed)
+
     def resizeEvent(self, event):
         self.title.setVisible(event.size().width() >= 1150)  # schmale Bildschirme
         super().resizeEvent(event)
 
     def closeEvent(self, event):
+        if self.guest and self.guest.busy and message_box(
+                self, "Beenden", "Für Gäste wird gerade gedruckt oder gesendet. Trotzdem beenden?",
+                ("Beenden", "Abbrechen"), QMessageBox.Icon.Question) != 0:
+            event.ignore()
+            return
         if self.stack.currentIndex() == 1 and self.current:
             self.current.save()
-        for timer in (self.live, self.idle, self.tether, self.watch):
+        for timer in (self.live, self.idle, self.tether, self.watch, self.retry):
             timer.stop()
+        self._close_guest()
         self.hide()  # das Trennen der Kamera kann ein paar Sekunden dauern
         self._release_camera(self.camera)
         super().closeEvent(event)
@@ -1171,7 +1400,9 @@ def install_error_log():
         with open(core.data_dir() / "fehler.log", "a", encoding="utf-8") as f:
             f.write(f"--- {datetime.now()} ---\n{text}\n")
         if QApplication.instance():
-            QMessageBox.critical(None, "Fotostation", f"Unerwarteter Fehler:\n{value}\n\nDetails stehen in fehler.log.")
+            parent = next((w for w in QApplication.topLevelWidgets() if isinstance(w, Window)), None)
+            message_box(parent, "Fotostation", f"Unerwarteter Fehler:\n{value}\n\nDetails stehen in fehler.log.",
+                        icon=QMessageBox.Icon.Critical)
 
     sys.excepthook = hook
 
@@ -1182,6 +1413,7 @@ def main():
         sys.exit(selftest.run(sys.argv[sys.argv.index("--selbsttest") + 1]))
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    use_light_theme(app)
     app.setStyleSheet(STYLE)
     install_error_log()
     lock = QLockFile(str(core.data_dir() / "programm.lock"))

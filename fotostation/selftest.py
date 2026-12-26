@@ -53,6 +53,21 @@ def run(report: str) -> int:
             assert prints == ["1x.png", "1x.png", "2x.png"], prints
             assert not errors, errors
             from PySide6.QtCore import QThreadPool
+
+            from .guest import GuestWindow
+            guest = window.guest = GuestWindow(window)
+            guest.apply()
+            assert len(guest.photos()) == 3, "Gästebildschirm ohne Fotos"
+            guest.tap(0)
+            guest.print_order()
+            for _ in range(200):  # Rückmeldungen aus dem Hintergrund zustellen
+                QThreadPool.globalInstance().waitForDone(100)
+                app.processEvents()
+                if not guest.busy:
+                    break
+            assert not guest.busy and "gedruckt" in guest.message.text(), guest.message.text()
+            guest.allow_close = True
+            guest.close()
             QThreadPool.globalInstance().waitForDone(20000)
             lines.insert(0, "OK")
             code = 0
