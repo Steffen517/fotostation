@@ -17,13 +17,17 @@ from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QFrame, QGridLayout, QHBox
                                QVBoxLayout, QWidget)
 
 from . import core, gallery, mail, printing
+from .poster import Poster
+from . import poster as posters
 from .widgets import Picture, ACCENT, GROUND, INK, button, label, run_bg
 
 PER_PAGE = 6
 PRINT_SECONDS = 45  # je Blatt, laut Handbuch gut 40 s
 IDLE_MS = 60_000
-PHOTOS, EMAIL, STATUS, PIN, LIVE = range(5)
+PHOTOS, EMAIL, STATUS, PIN, LIVE, POSTER = range(6)
 LOOK_MS = 12_000  # so lange bleibt nach einer Aufnahme die Auswahl stehen
+COUNT_FROM = 3
+SHOW_MS = 1_000  # so lange ist das frische Foto zu sehen
 
 STYLE = f"""
 QWidget#guest, QWidget#guest QWidget#page {{ background: {GROUND}; }}
@@ -35,6 +39,9 @@ QWidget#guest QPushButton {{ background: white; border: 2px solid #d9dae0; borde
 QWidget#guest QPushButton:disabled {{ color: #8b8d97; }}
 QWidget#guest QPushButton#primary {{ background: {ACCENT}; border-color: {ACCENT}; color: white;
   min-height: 68px; font-size: 22px; }}
+QWidget#guest QPushButton#shutter {{ background: {ACCENT}; border: none; color: white; border-radius: 24px;
+  min-height: 110px; font-size: 34px; font-weight: 800; }}
+QWidget#guest QPushButton#shutter:disabled {{ background: #dcdce2; color: #4b4d57; }}
 QWidget#guest QPushButton#primary:disabled {{ background: #dcdce2; border-color: #dcdce2; color: #4b4d57; }}
 QWidget#guest QPushButton#key {{ padding: 0 2px; font-size: 18px; min-height: 40px; }}
 QWidget#guest QPushButton#tile {{ padding: 0; border: 5px solid white; }}
@@ -51,6 +58,7 @@ QWidget#guest QLabel {{ font-size: 15px; }}
 QWidget#guest QLabel#title {{ font-size: 24px; }}
 QWidget#guest QPushButton {{ min-height: 34px; font-size: 17px; }}
 QWidget#guest QPushButton#primary {{ min-height: 40px; font-size: 18px; }}
+QWidget#guest QPushButton#shutter {{ min-height: 70px; font-size: 26px; }}
 QWidget#guest QPushButton#key {{ min-height: 30px; font-size: 16px; }}
 QWidget#guest QLineEdit {{ min-height: 36px; font-size: 22px; }}
 """.replace("{{", "{").replace("}}", "}")
@@ -117,6 +125,7 @@ class GuestWindow(QWidget):
         self.compact = False
         self.short = False
         self.loading: set = set()
+        self.showing = False  # das frische Foto steht gerade auf dem Bildschirm
         self.pending: list = []  # Ordner der eigenen E-Mails im Postausgang
         self.pin_typed = ""
 
@@ -124,14 +133,20 @@ class GuestWindow(QWidget):
         box.setContentsMargins(24, 18, 24, 24)
         self.stack = QStackedWidget()
         box.addWidget(self.stack)
-        self.live_was = False  # war das Live-Bild beim letzten Mal möglich?
+        self.shooting = False  # Gast hat ausgelöst: Countdown, Aufnahme, Anzeige
+        self.count = 0
+        self.taken = False  # schon ein Foto in dieser Runde
+        self.poster_path = None
         for build in (self._photo_page, self._mail_page, self._status_page, self._pin_page,
-                      self._live_page):
+                      self._live_page, self._poster_page):
             self.stack.addWidget(build())
         self.idle = QTimer(self, interval=IDLE_MS, singleShot=True, timeout=self._idle)
         self.later = QTimer(self, interval=15_000, singleShot=True, timeout=self._mail_later)
-        self.look = QTimer(self, interval=LOOK_MS, singleShot=True, timeout=self.show_live)
+        self.look = QTimer(self, interval=LOOK_MS, singleShot=True, timeout=self._rest)
+        self.counter = QTimer(self, interval=1000, timeout=self._count_tick)
+        self.shown_timer = QTimer(self, interval=SHOW_MS, singleShot=True, timeout=self._after_shot)
         self.apply()
+        self.stack.setCurrentIndex(POSTER)
 
     # ---------- Aufbau ----------
     def _plain_page(self):
@@ -146,7 +161,7 @@ class GuestWindow(QWidget):
         head.addWidget(label("Tippe auf deine Lieblingsbilder", "title"), 1)
         self.badge = label("Testmodus", "warn", wrap=False)
         head.addWidget(self.badge)
-        self.live_button = big("Live-Bild", self.show_live)
+        self.live_button = big("Neues Foto", self.show_live)
         head.addWidget(self.live_button)
         self.close_button = big("✕", self.ask_pin)
         self.close_button.setAccessibleName("Gästebildschirm beenden")
@@ -649,12 +664,27 @@ class GuestWindow(QWidget):
             self.pin_typed = ""
             self.pin_label.setText("Falsche PIN")
 
-    # ---------- Live-Bild ----------
+    # ---------- Startbild, Live-Bild, Auslösen ----------
+    def _poster_page(self):
+        page = self._plain_page()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.poster = Poster()
+        self.poster.touched.connect(self.start)
+        box.addWidget(self.poster)
+        self.poster_close = big("✕", self.ask_pin)
+        self.poster_close.setAccessibleName("Gästebildschirm beenden")
+        corner = QHBoxLayout(self.poster)
+        corner.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+        corner.addWidget(self.poster_close)
+        return page
+
     def _live_page(self):
         page = self._plain_page()
         box = QVBoxLayout(page)
         head = QHBoxLayout()
-        head.addWidget(label("Lächeln!", "title"), 1)
+        self.live_title = label("Lächeln!", "title")
+        head.addWidget(self.live_title, 1)
         self.live_badge = label("Testmodus", "warn", wrap=False)
         head.addWidget(self.live_badge)
         self.live_close = big("✕", self.ask_pin)
@@ -664,56 +694,162 @@ class GuestWindow(QWidget):
         self.live_view = Picture()
         self.live_view.setMinimumSize(240, 160)
         box.addWidget(self.live_view, 1)
-        self.photos_button = big("Bilder ansehen", self.show_photos, "primary")
+        self.shoot_button = big("Foto machen", self.shoot, "primary")
+        self.shoot_button.setObjectName("shutter")
+        box.addWidget(self.shoot_button)
+        self.photos_button = big("Bilder ansehen", self.show_photos)
         box.addWidget(self.photos_button)
         return page
 
     def live_possible(self) -> bool:
-        return self.host.settings.guest_live and not self.host.camera_mode()
+        s = self.host.settings
+        return (s.guest_live or s.guest_shoot) and not self.host.camera_mode()
 
     def wants_live(self) -> bool:
         return self.isVisible() and self.stack.currentIndex() == LIVE
 
     def _free(self) -> bool:
-        """Kein Gast ist gerade mit Auswahl, E-Mail oder Druck beschäftigt."""
-        return not self.busy and not self.order and self.stack.currentIndex() in (PHOTOS, LIVE)
+        """Kein Gast ist gerade mit Auswahl, E-Mail, Druck oder Aufnahme beschäftigt."""
+        return (not self.busy and not self.shooting and not self.order
+                and self.stack.currentIndex() in (PHOTOS, LIVE, POSTER))
+
+    def start(self):
+        """Bildschirm angetippt."""
+        self.taken = False
+        self.touched()
+        if self.live_possible():
+            self.show_live()
+        else:
+            self.show_photos()
 
     def show_live(self):
-        if self.live_possible() and self._free():
+        if self.live_possible() and not self.busy and not self.shooting:
             self.look.stop()
+            self._live_texts()
             self.stack.setCurrentIndex(LIVE)
 
     def show_photos(self):
+        if self.shooting:
+            return
         self.look.stop()
         self.page = 0
         self.stack.setCurrentIndex(PHOTOS)
         self.refresh()
+
+    def _rest(self):
+        """Niemand hat getippt: zurück zum Startbild."""
+        if self._free():
+            self.taken = False
+            self.stack.setCurrentIndex(POSTER)
+
+    def _live_texts(self):
+        self.shoot_button.setText("Noch ein Foto" if self.taken else "Foto machen")
+        self.shoot_button.setVisible(self.host.settings.guest_shoot)
+        self.live_title.setText("Lächeln!")
+
+    def shoot(self):
+        if self.shooting or self.busy or self.stack.currentIndex() != LIVE:
+            return
+        if not self.host.guest_can_shoot():
+            self.live_title.setText("Die Kamera ist gerade beschäftigt. Bitte gleich nochmal.")
+            return
+        self.shooting = True
+        self._live_texts()
+        self.shoot_button.setEnabled(False)
+        self.photos_button.setEnabled(False)
+        self.count = COUNT_FROM
+        self._big_number(str(self.count))
+        self.counter.start()
+
+    def _big_number(self, text: str):
+        self.live_view.big_overlay = True
+        self.live_view.overlay = text
+        self.live_view.update()
+
+    def _count_tick(self):
+        self.count -= 1
+        if self.count > 0:
+            self._big_number(str(self.count))
+            return
+        self.counter.stop()
+        self._big_number("")
+        if not self.isVisible() or not self.host.guest_can_shoot():
+            self._shot_failed()
+            return
+        self.host.guest_capture(self._shot_taken, self._shot_failed)
+
+    def _shot_taken(self, photo):
+        try:
+            image = printing.to_qimage(gallery.preview(photo.original, 1600))
+        except Exception:
+            logging.exception("Gastfoto nicht angezeigt")
+            self._after_shot()
+            return
+        self.live_view.mirror = False  # das Foto so, wie es gedruckt wird
+        self.live_view.message = ""
+        self.live_view.set_image(image)
+        self.showing = True
+        self.shown_timer.start()
+
+    def _after_shot(self):
+        self.showing = False
+        self.shooting = False
+        self.taken = True
+        self.live_view.message = "Die Kamera ist gleich bereit."  # bis das Live-Bild wieder kommt
+        self.live_view.set_image(None)
+        self._unlock()
+        self.touched()
+        if self.live_possible():
+            self.show_live()
+        else:
+            self.show_photos()
+
+    def _shot_failed(self):
+        self.shooting = False
+        self._unlock()
+        self._live_texts()
+        self.live_title.setText("Das hat nicht geklappt. Bitte noch einmal.")
+        self.touched()
+
+    def _unlock(self):
+        self.shoot_button.setEnabled(True)
+        self.photos_button.setEnabled(True)
 
     def live_changed(self):
         possible = self.live_possible()
         self.live_button.setVisible(possible)
         if not possible:
             self.look.stop()
-            self.live_view.set_image(None)
-            if self.stack.currentIndex() == LIVE:
-                self.stack.setCurrentIndex(PHOTOS)
-        elif not self.live_was:
-            self.show_live()
-        self.live_was = possible
+            if self.counter.isActive():
+                self.counter.stop()
+                self._big_number("")
+                self._shot_failed()
+            if not self.shooting:
+                self.live_view.set_image(None)
+                if self.stack.currentIndex() == LIVE:
+                    self.stack.setCurrentIndex(PHOTOS)
 
     def live_frame(self, image):
+        if self.showing:
+            return
         self.live_view.mirror = self.host.settings.guest_live_mirror
         self.live_view.message = "" if image else "Die Kamera ist gleich bereit."
         self.live_view.set_image(image)
 
     def countdown(self, text: str):
-        if text:
+        """Countdown des Bedieners."""
+        if self.shooting:
+            return
+        if text and self._free():
             self.show_live()
+        self.live_view.big_overlay = True
         self.live_view.overlay = text
         self.live_view.update()
 
     def new_photo(self):
-        """Nach der Aufnahme die Bilder zeigen, später zurück zum Live-Bild."""
+        """Der Bediener hat fotografiert: die Bilder zeigen, später zurück zum Startbild."""
+        if self.shooting:
+            return
         self.live_view.overlay = ""
         if self.stack.currentIndex() == LIVE:
             self.show_photos()
@@ -721,7 +857,7 @@ class GuestWindow(QWidget):
 
     def reset(self):
         """Nichts vom letzten Gast bleibt stehen."""
-        if self.busy:
+        if self.busy or self.shooting:
             return
         self.order.clear()
         self.pending = []
@@ -729,9 +865,10 @@ class GuestWindow(QWidget):
         self.address.clear()
         self.consent.setChecked(False)
         self.page = 0
-        self.stack.setCurrentIndex(PHOTOS)
+        self.look.stop()
+        self.taken = False
         self.refresh()
-        self.show_live()
+        self.stack.setCurrentIndex(POSTER)
 
     def resizeEvent(self, event):
         """Hochkant: Bestellung unter die Bilder. Kleine Monitore: alles etwas enger."""
@@ -766,6 +903,11 @@ class GuestWindow(QWidget):
         self.close_button.setVisible(bool(s.guest_pin))  # ohne PIN nur am Bediener-Bildschirm
         self.live_close.setVisible(bool(s.guest_pin))
         self.live_badge.setVisible(s.test_mode)
+        self.poster_close.setVisible(bool(s.guest_pin))
+        if s.guest_poster != self.poster_path:
+            self.poster_path = s.guest_poster
+            self.poster.image = posters.load(s.guest_poster)
+            self.poster.update()
         if not self.busy:
             for photo, copies in self.order.items():
                 if s.guest_max_photo:
@@ -780,7 +922,7 @@ class GuestWindow(QWidget):
         self.idle.start()
 
     def _idle(self):
-        if self.busy:
+        if self.busy or self.shooting:
             self.idle.start()
         else:
             self.reset()

@@ -1,9 +1,12 @@
 """Einstellungen: Absender-E-Mail, Kamera, Drucker, Speicherorte."""
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QRegularExpression, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QRegularExpressionValidator
@@ -13,6 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QF
 
 from . import mail, notify, printing, supplies
 from .core import Settings, data_dir
+from . import poster as posters
 from .version import __version__
 from .widgets import button, label, run_bg
 
@@ -180,6 +184,16 @@ class SettingsDialog(QDialog):
         self.guest_screen = self._check(form, "Auf dem zweiten Monitor anzeigen", s.guest_screen)
         self.guest_print = self._check(form, "Gäste dürfen drucken", s.guest_print)
         self.guest_mail = self._check(form, "Gäste dürfen E-Mails senden", s.guest_mail)
+        self.guest_shoot = self._check(form, "Gäste dürfen selbst auslösen (nur „Am PC“)",
+                                       s.guest_shoot)
+        self.poster_path = s.guest_poster
+        self.poster_name = label("", "note")
+        self._poster_name()
+        row = QHBoxLayout()
+        row.addWidget(self.poster_name, 1)
+        row.addWidget(button("Bild wählen", self.choose_poster))
+        row.addWidget(button("Standard", self.default_poster))
+        form.addRow("Startbild", row)
         self.guest_live = self._check(form, "Live-Bild anzeigen (nur beim Fotografieren „Am PC“)",
                                       s.guest_live)
         self.guest_live_mirror = self._check(form, "Live-Bild spiegeln (wie im Spiegel)",
@@ -303,7 +317,8 @@ class SettingsDialog(QDialog):
             printer=self.printer.currentData(), overscan=self.overscan.value(),
             guest_screen=self.guest_screen.isChecked(), guest_print=self.guest_print.isChecked(),
             guest_mail=self.guest_mail.isChecked(), guest_live=self.guest_live.isChecked(),
-            guest_live_mirror=self.guest_live_mirror.isChecked(), guest_max_order=self.max_order.value(),
+            guest_live_mirror=self.guest_live_mirror.isChecked(),
+            guest_shoot=self.guest_shoot.isChecked(), guest_poster=self.poster_path, guest_max_order=self.max_order.value(),
             guest_max_photo=self.max_photo.value(), guest_pin=self.pin.text(),
             warn_tray=self.warn_tray.value(), warn_ink=self.warn_ink.value(),
             warn_stock=self.warn_stock.value(), whatsapp_on=self.whatsapp_on.isChecked(),
@@ -337,6 +352,35 @@ class SettingsDialog(QDialog):
             return
         self.printer_result.setText(f"Gespeichert: {path}")
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _poster_name(self):
+        self.poster_name.setText("Eigenes Bild" if self.poster_path else "Standardbild")
+
+    def choose_poster(self):
+        dialog = QFileDialog(self, "Startbild wählen")
+        dialog.setNameFilter("Bilder (*.jpg *.jpeg *.png)")
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        if dialog.exec():
+            self.take_poster(Path(dialog.selectedFiles()[0]))
+
+    def take_poster(self, source: Path):
+        """Kopie behalten, damit das Original verschoben werden darf."""
+        if posters.load(str(source)) is None:
+            self.poster_name.setText("Dieses Bild lässt sich nicht lesen.")
+            return
+        target = data_dir() / f"startbild-{datetime.now():%Y%m%d%H%M%S}{source.suffix.lower()}"
+        try:
+            shutil.copyfile(source, target)
+        except OSError as e:
+            self.poster_name.setText(f"Nicht kopiert: {e}")
+            return
+        self.poster_path = str(target)
+        self._poster_name()
+
+    def default_poster(self):
+        self.poster_path = ""
+        self._poster_name()
 
     def _check(self, form, text, value) -> QCheckBox:
         box = QCheckBox(text)

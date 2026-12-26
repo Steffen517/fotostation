@@ -239,6 +239,7 @@ class Picture(QWidget):
         self.grid = False
         self.mirror = False
         self.overlay = ""
+        self.big_overlay = False  # Countdown für Gäste: sehr groß und durchscheinend
         self.message = ""
         self.setMinimumSize(360, 300)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -282,12 +283,13 @@ class Picture(QWidget):
                        Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.message)
         if self.overlay:
             f = p.font()
-            f.setPixelSize(min(220, self.height() // 2))
+            f.setPixelSize(max(1, int(self.height() * 0.75)) if self.big_overlay
+                           else min(220, self.height() // 2))
             f.setBold(True)
             p.setFont(f)
-            p.setPen(QColor(0, 0, 0, 140))
+            p.setPen(QColor(0, 0, 0, 60 if self.big_overlay else 140))
             p.drawText(self.rect().adjusted(4, 4, 4, 4), Qt.AlignmentFlag.AlignCenter, self.overlay)
-            p.setPen(QColor("white"))
+            p.setPen(QColor(255, 255, 255, 170 if self.big_overlay else 255))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.overlay)
         p.end()
 

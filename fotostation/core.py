@@ -62,6 +62,8 @@ class Settings:
     guest_mail: bool = True
     guest_live: bool = True  # Live-Bild auf dem Gästebildschirm (nur beim Fotografieren am PC)
     guest_live_mirror: bool = True  # wie im Spiegel
+    guest_shoot: bool = True  # Gäste lösen selbst aus
+    guest_poster: str = ""  # eigenes Startbild; leer = mitgeliefertes
     guest_max_order: int = 0  # Abzüge je Bestellung, 0 = ohne Grenze
     guest_max_photo: int = 0  # Abzüge je Foto, 0 = ohne Grenze
     guest_pin: str = ""

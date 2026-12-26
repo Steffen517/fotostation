@@ -580,7 +580,7 @@ class Window(QMainWindow):
         chosen = self.selected()
         if not chosen or self.busy:
             return
-        if self.guest and self.guest.busy:
+        if self.guest and (self.guest.busy or self.guest.shooting):
             self.show_error("Gerade wird für Gäste gedruckt oder gesendet. Bitte kurz warten.")
             return
         what = "dieses Foto" if len(chosen) == 1 else f"diese {len(chosen)} Fotos"
@@ -588,7 +588,7 @@ class Window(QMainWindow):
                        "„Papierkorb“ im Speicherordner verschoben.", ("Löschen", "Abbrechen"),
                        QMessageBox.Icon.Question) != 0:
             return
-        if self.guest and self.guest.busy:  # während der Frage kann ein Gast begonnen haben
+        if self.guest and (self.guest.busy or self.guest.shooting):  # während der Frage kann ein Gast begonnen haben
             self.show_error("Gerade wird für Gäste gedruckt oder gesendet. Bitte kurz warten.")
             return
         failed = 0
@@ -854,6 +854,8 @@ class Window(QMainWindow):
     def shoot(self):
         if self.busy or not self.camera.has_shutter or self.countdown.isActive():
             return
+        if self.guest and self.guest.shooting:
+            return
         if not self.timer_seconds:
             self._capture()
             return
@@ -888,6 +890,35 @@ class Window(QMainWindow):
             self.show_error(message)
 
         run_bg(self.camera.capture, done, failed)
+
+    def guest_can_shoot(self) -> bool:
+        return (self.settings.guest_shoot and self.camera.has_shutter and not self.camera_mode()
+                and not self.busy and not self.countdown.isActive())
+
+    def guest_capture(self, done, failed):
+        """Gast hat ausgelöst: Foto in die Auswahl, die Seite des Bedieners bleibt."""
+        self.busy = True
+        self.shoot_button.setEnabled(False)
+
+        def finish():
+            self.busy = False
+            self.shoot_button.setEnabled(self.camera.has_shutter)
+
+        def ok(path):
+            finish()
+            photo = self.add_photo(path)
+            self._gallery_info()
+            if photo is None:
+                failed()
+            else:
+                done(photo)
+
+        def error(message):
+            finish()
+            self.show_warning(f"Gast-Aufnahme: {message}")  # kein Fenster, das jemand wegklicken muss
+            failed()
+
+        run_bg(self.camera.capture, ok, error)
 
     def _guest_countdown(self, text: str):
         if self.guest:
@@ -1300,7 +1331,7 @@ class Window(QMainWindow):
 
     def _working(self) -> bool:
         return bool(self.busy or self.sending or self.countdown.isActive()
-                    or (self.guest and self.guest.busy))
+                    or (self.guest and (self.guest.busy or self.guest.shooting)))
 
     # ---------- Gästebildschirm ----------
     def _guests_changed(self):
@@ -1310,7 +1341,7 @@ class Window(QMainWindow):
             self.guest.refresh()
 
     def new_guests(self):
-        if self.guest and self.guest.busy:
+        if self.guest and (self.guest.busy or self.guest.shooting):
             self.show_error("Gerade wird für Gäste gedruckt oder gesendet. Bitte kurz warten.")
             return
         self.guest_photos = []
