@@ -98,6 +98,8 @@ class DigiCamControl:
         self.folder.mkdir(exist_ok=True)
         self._live = False
         self._lock = threading.RLock()
+        self._watch: FolderCamera | None = None
+        self.problem = ""
 
     def _get(self, path: str, timeout: float = 5) -> bytes:
         try:
@@ -149,6 +151,21 @@ class DigiCamControl:
                     pass
         finally:
             self._lock.release()
+
+    def tether(self) -> None:
+        """Sucher-Modus: digiCamControl speichert Bilder der Kamera in unseren Ordner."""
+        self.stop_live()
+        if self._watch is None:
+            try:
+                self._ok("set", "session.folder", str(self.folder))
+            except CameraError as e:
+                self.problem = str(e)
+                return
+            self._watch = FolderCamera(str(self.folder))
+            self.problem = ""
+
+    def poll(self) -> Path | None:
+        return self._watch.poll() if self._watch else None
 
     def options(self, what: str) -> list[str]:
         """Erlaubte Werte für 'iso' oder 'exposurecompensation'."""

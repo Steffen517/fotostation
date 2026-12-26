@@ -15,7 +15,7 @@ STYLE = f"""
 QMainWindow, QWidget#page {{ background: {GROUND}; }}
 QFrame#header, QFrame#panel, QDialog {{ background: white; }}
 QFrame#panel {{ border-radius: 20px; }}
-QFrame#panel QWidget#inner {{ background: white; }}
+QFrame#panel QWidget#inner, QDialog QWidget#inner {{ background: white; }}
 QScrollArea {{ border: none; background: transparent; }}
 QLabel#title {{ font-size: 26px; font-weight: 700; }}
 QLabel#heading {{ font-weight: 600; }}
@@ -41,6 +41,9 @@ QSlider::groove:horizontal {{ height: 6px; background: #dcdce2; border-radius: 3
 QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 3px; }}
 QSlider::handle:horizontal {{ background: {ACCENT}; width: 18px; margin: -7px 0; border-radius: 9px; }}
 QCheckBox {{ spacing: 8px; }}
+QListWidget {{ background: white; border: none; border-radius: 20px; padding: 8px; }}
+QListWidget::item {{ border: 3px solid transparent; border-radius: 12px; padding: 4px; }}
+QListWidget::item:selected {{ border-color: {ACCENT}; background: #fbe6f0; color: {INK}; }}
 """
 
 

@@ -34,6 +34,14 @@ def run(report: str) -> int:
             errors = []
             window.show_error = errors.append
             window.take(window.camera.capture())
+            window.set_mode("kamera")
+            window._capture_test()
+            window._capture_test()
+            window.grid_list.selectAll()
+            window.grid_list.item(0).setSelected(False)
+            window.grid_list.item(0).setSelected(True)
+            window.grid_list.setCurrentRow(0)
+            window.item_copies.setValue(2)
             window.go(2)
             window.do_mail.setChecked(True)
             window.recipients.setText("gast@example.com")
@@ -41,7 +49,8 @@ def run(report: str) -> int:
             window.output()
             SettingsDialog(window.settings, window)
             assert window.stack.currentIndex() == 3, "Schritt Fertig nicht erreicht"
-            assert list((Path(folder) / "testdrucke").glob("*.png")), "kein Testdruck"
+            prints = sorted(p.name.rsplit("_", 1)[1] for p in (Path(folder) / "testdrucke").glob("*.png"))
+            assert prints == ["1x.png", "1x.png", "2x.png"], prints
             assert not errors, errors
             from PySide6.QtCore import QThreadPool
             QThreadPool.globalInstance().waitForDone(20000)

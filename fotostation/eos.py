@@ -108,6 +108,8 @@ class Session:
         self.live_before = 0
         self.dest_before = None
         self.last_keep = 0.0
+        self.last_capacity = 0.0
+        self.fetch_failures: dict[int, int] = {}
 
     # ---------- Übertragung ----------
     def run(self, op, *params):
@@ -228,7 +230,8 @@ class Session:
             time.sleep(0.3)
         return b""
 
-    def download(self, folder: Path, wait_more=True) -> tuple[list[Path], bool]:
+    def download(self, folder: Path, wait_more=True, limit=None, keep_failed=False
+                 ) -> tuple[list[Path], bool]:
         """Alle angekündigten Bilder speichern und erst dann freigeben.
 
         Liefert die JPEG-Dateien und ob überhaupt etwas angekündigt war.
@@ -237,6 +240,8 @@ class Session:
         any_object = failed = False
         last = time.monotonic()
         while self.objects or (wait_more and any_object and time.monotonic() - last < 0.8):
+            if limit is not None and limit <= 0:
+                break
             if not self.objects:
                 time.sleep(0.05)
                 self.events()
@@ -247,6 +252,8 @@ class Session:
             if data:
                 jpeg = data[:2] == b"\xff\xd8"
                 suffix = ".jpg" if jpeg else (Path(name).suffix.lower() or ".cr2")
+                if not jpeg and suffix in (".jpg", ".jpeg"):
+                    suffix = ".cr2"
                 folder.mkdir(parents=True, exist_ok=True)
                 target = folder / f"eos_{datetime.now():%Y%m%d_%H%M%S_%f}{suffix}"
                 target.write_bytes(data)
@@ -254,12 +261,33 @@ class Session:
                     saved.append(target)
             else:
                 failed = True
+                tries = self.fetch_failures.get(handle, 0) + 1
+                self.fetch_failures[handle] = tries
+                if keep_failed and tries < 3:
+                    break  # bleibt in der Kamera, nächster Versuch gleich
             self.objects.pop(0)
+            if limit is not None:
+                limit -= 1
             self.run(TRANSFER_DONE, handle)  # sonst blockiert die Kamera
             last = time.monotonic()
         if failed and not saved:
             raise CameraError("Das Bild konnte nicht von der Kamera geladen werden. Bitte noch einmal.")
         return saved, any_object
+
+    def tether(self, folder: Path) -> list[Path]:
+        """Ein Durchgang im Sucher-Modus: höchstens ein Bild, damit nichts hängt."""
+        self.stop_live()
+        self.keep_on()
+        self.events()
+        if self.values.get(P_SHOTS, 999) < 100 and time.monotonic() - self.last_capacity > 5:
+            self.last_capacity = time.monotonic()
+            self.run(CAPACITY, 0x0FFFFFFF, 0x1000, 1)  # sonst meldet die Kamera "voll"
+        if not self.objects:
+            return []
+        saved, any_object = self.download(folder, wait_more=False, limit=1, keep_failed=True)
+        if any_object and not saved and not self.objects:
+            raise CameraError("Bitte die Kamera auf JPEG stellen (es kam nur eine RAW-Datei).")
+        return saved
 
     def _press(self, *steps) -> None:
         on = []
@@ -518,6 +546,16 @@ class EosCamera:
             self._call(work)
         except Exception as e:
             self.log(f"Wachhalten: {e}")
+
+    def tether(self) -> None:
+        """Vom Programm regelmäßig aufgerufen, solange an der Kamera fotografiert wird."""
+        def work(s):
+            self.incoming += s.tether(self.folder)
+
+        try:
+            self._use(work)
+        except CameraError as e:
+            self.problem = str(e)
 
     def stop_live(self) -> None:
         try:

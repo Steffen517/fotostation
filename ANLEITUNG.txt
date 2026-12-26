@@ -53,5 +53,18 @@ FOTOSTATION - Anleitung
      - EOS Utility speichert die Fotos in einen Ordner, an der Kamera wird
        ausgelöst. In der Fotostation diesen Ordner wählen.
 
+6. Fotografieren: am PC oder an der Kamera
+   Rechts oben auf der Startseite "Fotografieren" umschalten.
+   - Am PC: Live-Bild, Auslösen per Knopf oder Leertaste.
+   - An der Kamera: durch den Sucher fotografieren und dort auslösen. Das Kabel
+     bleibt angeschlossen, die Fotos erscheinen nach und nach in der Auswahl.
+
+7. Auswählen, drucken, senden
+   - Fotos anklicken (nochmal anklicken wählt ab). "Abzüge" gilt für das
+     zuletzt angeklickte Foto; 0 heißt: nicht drucken, nur senden.
+   - "Foto bearbeiten" oder Doppelklick: zuschneiden. Dann "Übernehmen".
+   - Auf der Seite "Ausgeben" alle gewählten Fotos drucken und/oder senden.
+   - Die Auswahl zeigt die Fotos von gestern und heute.
+
 Fotos werden unter Bilder\Fotostation\<Datum> gespeichert.
 Bei Problemen: %LOCALAPPDATA%\Fotostation\fehler.log

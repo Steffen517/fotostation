@@ -56,6 +56,7 @@ class Settings:
     subject: str = "Dein Foto"
     mail_text: str = "Hallo,\n\nanbei dein Foto. Viel Freude damit!\n\nViele Grüße"
     caption: str = ""
+    capture_mode: str = "pc"  # pc (Live-Bild) | kamera (durch den Sucher)
 
     def archive_path(self) -> Path:
         if self.archive_folder:

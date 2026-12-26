@@ -7,13 +7,14 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QLockFile, Qt, QTimer
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QEvent, QEventLoop, QLockFile, QSize, Qt, QTimer
+from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
-                               QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QSlider,
-                               QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+                               QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+                               QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
-from . import camera, core, mail, printing, update
+from . import camera, core, gallery, mail, printing, update
 from .settings_dialog import SettingsDialog
 from .version import __version__
 from .widgets import STYLE, Choice, CropView, Picture, button, label, panel, run_bg
@@ -34,10 +35,13 @@ class Window(QMainWindow):
         self.settings = core.load_settings()
         self.camera = camera.create_camera(self.settings)
         self.outbox = mail.Outbox()
-        self.original: Path | None = None  # archiviertes Foto
-        self.photo = None  # geladenes Bild (volle Auflösung)
+        self.photos = gallery.load_recent(self.settings)
+        self.current: gallery.Photo | None = None  # Foto beim Zuschneiden und in der Vorschau
         self.proxy = None  # verkleinert für die Vorschau
-        self.result = None  # fertiger Ausschnitt
+        self.printed_now: set = set()  # in diesem Auftrag schon gedruckt
+        self.show_gallery = False
+        self.tether_busy = False
+        self.fresh = 0  # neue Fotos von der Kamera, noch nicht angesehen
         self.busy = False
         self.sending = False
         self.count = 0
@@ -62,14 +66,18 @@ class Window(QMainWindow):
         self.live = QTimer(self, interval=100, timeout=self._live_tick)
         self.watch = QTimer(self, interval=1000, timeout=self._watch_tick)
         self.retry = QTimer(self, interval=60_000, timeout=self.send_outbox)
+        self.tether = QTimer(self, interval=400, timeout=self._tether_tick)
         self.live_busy = False
         self.shown_problem = ""
         self.idle = QTimer(self, interval=10_000, timeout=self._idle_tick)
-        for t in (self.live, self.watch, self.retry, self.idle):
+        for t in (self.live, self.watch, self.retry, self.idle, self.tether):
             t.start()
         QApplication.instance().installEventFilter(self)
+        for photo in self.photos:
+            self._add_item(photo)
         self._apply_settings()
         self.go(0)
+        self._recover()
         self.send_outbox()
         if update.can_update():
             run_bg(update.check, self._update_found, lambda _: None)  # still, ohne Internet egal
@@ -79,10 +87,12 @@ class Window(QMainWindow):
         head = QFrame()
         head.setObjectName("header")
         row = QHBoxLayout(head)
-        row.setContentsMargins(24, 10, 24, 10)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(4)
         title = label("Fotostation", "heading", wrap=False)
         title.setStyleSheet("font-size: 20px; font-weight: 700; margin-right: 4px")
         row.addWidget(title)
+        self.title = title
         self.step_buttons = []
         for i, name in enumerate(STEPS):
             b = button(name, lambda i=i: self.go(i), "step")
@@ -93,7 +103,7 @@ class Window(QMainWindow):
         row.addStretch()
         self.mode_badge = label("", "warn", wrap=False)
         self.status = label("", "note")
-        self.status.setFixedWidth(170)
+        self.status.setFixedWidth(150)
         self.update_button = button("", self.install_update)
         self.update_button.hide()
         row.addWidget(self.update_button)
@@ -101,9 +111,9 @@ class Window(QMainWindow):
         self.mail_badge.hide()
         row.addWidget(self.mail_badge)
         row.addWidget(self.mode_badge)
-        row.addSpacing(16)
+        row.addSpacing(8)
         row.addWidget(self.status)
-        row.addSpacing(16)
+        row.addSpacing(8)
         row.addWidget(button("Einstellungen", self.open_settings, "outline"))
         return head
 
@@ -111,40 +121,92 @@ class Window(QMainWindow):
         page = QWidget()
         page.setObjectName("page")
         row = QHBoxLayout(page)
-        row.setContentsMargins(24, 20, 24, 24)
-        row.setSpacing(20)
+        row.setContentsMargins(16, 14, 16, 16)
+        row.setSpacing(14)
         return page, row
 
     def _capture_page(self):
         page, row = self._page()
         self.view = Picture()
         self.view.grid = True
-        row.addWidget(self.view, 1)
-        side, box = panel(360)
+        self.grid_list = QListWidget()
+        self.grid_list.setViewMode(QListWidget.ViewMode.IconMode)
+        self.grid_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.grid_list.setMovement(QListWidget.Movement.Static)
+        self.grid_list.setSelectionMode(QListWidget.SelectionMode.MultiSelection)  # Klick wählt an/ab
+        self.grid_list.setIconSize(QSize(180, 135))
+        self.grid_list.setSpacing(6)
+        self.grid_list.itemSelectionChanged.connect(self._selection_changed)
+        self.grid_list.currentItemChanged.connect(lambda *_: self._gallery_info())
+        self.grid_list.itemClicked.connect(lambda _: self._gallery_info())
+        self.grid_list.itemDoubleClicked.connect(self._edit_item)
+        self.source_stack = QStackedWidget()
+        self.source_stack.addWidget(self.view)
+        self.source_stack.addWidget(self.grid_list)
+        row.addWidget(self.source_stack, 1)
+
+        self.shoot_button = button("Auslösen (Leertaste)", self.shoot, "primary")
+        self.next_button = button("Weiter", lambda: self.go(2), "primary")
+        side, box = panel(340, [self.shoot_button, self.next_button])
         row.addWidget(side)
-        box.addWidget(label("Foto aufnehmen", "title"))
+        self.mode = Choice("Fotografieren", [("pc", "Am PC"), ("kamera", "An der Kamera")], "pc", 2)
+        self.mode.setToolTip("Am PC: mit Live-Bild. An der Kamera: durch den Sucher, "
+                             "die Fotos kommen über das Kabel an.")
+        self.mode.changed.connect(self.set_mode)
+        box.addWidget(self.mode)
+        self.gallery_button = button("", self.toggle_gallery, "outline")
+        box.addWidget(self.gallery_button)
+
+        self.pc_controls = QWidget()
+        self.pc_controls.setObjectName("inner")
+        pc = QVBoxLayout(self.pc_controls)
+        pc.setContentsMargins(0, 0, 0, 0)
+        pc.setSpacing(10)
+        box.addWidget(self.pc_controls)
         timer = Choice("Selbstauslöser", [(0, "Aus"), (3, "3 s"), (5, "5 s"), (10, "10 s")], 3)
         timer.changed.connect(lambda v: setattr(self, "timer_seconds", v))
-        box.addWidget(timer)
+        pc.addWidget(timer)
         self.iso = Choice("ISO", [(v, v) for v in ("Auto", "400", "800", "1600")])
         self.iso.changed.connect(lambda v: self._set_camera("iso", v))
-        box.addWidget(self.iso)
-        grid = Choice("Hilfslinien", [(True, "An"), (False, "Aus")], True, 2)
-        grid.changed.connect(lambda v: (setattr(self.view, "grid", v), self.view.update()))
-        box.addWidget(grid)
-        mirror = Choice("Vorschau spiegeln", [(True, "An"), (False, "Aus")], False, 2)
-        mirror.changed.connect(lambda v: (setattr(self.view, "mirror", v), self.view.update()))
-        box.addWidget(mirror)
+        pc.addWidget(self.iso)
         self.ev_label = label("Belichtung 0", "heading")
-        box.addWidget(self.ev_label)
+        pc.addWidget(self.ev_label)
         self.ev = slider(-6, 6, 0)  # Drittelstufen
         self.ev.setAccessibleName("Belichtungskorrektur")
         self.ev.valueChanged.connect(lambda v: self.ev_label.setText(f"Belichtung {v / 3:+.1f}".replace(".", ",")))
         self.ev.sliderReleased.connect(self._set_ev)
-        box.addWidget(self.ev)
-        self.shoot_button = button("Auslösen (Leertaste)", self.shoot, "primary")
-        box.addWidget(self.shoot_button)
-        box.addWidget(button("Vorhandenes Foto öffnen", self.open_photo, "outline"))
+        pc.addWidget(self.ev)
+        grid = Choice("Hilfslinien", [(True, "An"), (False, "Aus")], True, 2)
+        grid.changed.connect(lambda v: (setattr(self.view, "grid", v), self.view.update()))
+        pc.addWidget(grid)
+        mirror = Choice("Vorschau spiegeln", [(True, "An"), (False, "Aus")], False, 2)
+        mirror.changed.connect(lambda v: (setattr(self.view, "mirror", v), self.view.update()))
+        pc.addWidget(mirror)
+
+        self.gallery_controls = QWidget()
+        self.gallery_controls.setObjectName("inner")
+        side_box = QVBoxLayout(self.gallery_controls)
+        side_box.setContentsMargins(0, 0, 0, 0)
+        side_box.setSpacing(10)
+        box.addWidget(self.gallery_controls)
+        self.camera_hint = label("", "note")
+        side_box.addWidget(self.camera_hint)
+        self.test_shot = button("Testfoto auslösen", self._capture_test)
+        side_box.addWidget(self.test_shot)
+        both = QHBoxLayout()
+        both.addWidget(button("Alle wählen", lambda: self.grid_list.selectAll()))
+        both.addWidget(button("Keine", lambda: self.grid_list.clearSelection()))
+        side_box.addLayout(both)
+        side_box.addWidget(label("Abzüge vom angeklickten Foto", "heading"))
+        self.item_copies = QSpinBox()
+        self.item_copies.setRange(0, 18)
+        self.item_copies.valueChanged.connect(self._set_item_copies)
+        side_box.addWidget(self.item_copies)
+        self.edit_button = button("Foto bearbeiten", lambda: self._edit_item(self.grid_list.currentItem()),
+                                  "outline")
+        side_box.addWidget(self.edit_button)
+
+        box.addWidget(button("Vorhandene Fotos öffnen", self.open_photo, "outline"))
         box.addStretch()
         return page
 
@@ -152,9 +214,19 @@ class Window(QMainWindow):
         page, row = self._page()
         self.crop_view = CropView()
         row.addWidget(self.crop_view, 1)
-        side, box = panel(360)
+        done = button("Übernehmen", self.accept_crop, "primary")
+        side, box = panel(340, [done])
         row.addWidget(side)
         box.addWidget(label("Zuschneiden", "title"))
+        self.crop_nav = QWidget()
+        self.crop_nav.setObjectName("inner")
+        nav = QHBoxLayout(self.crop_nav)
+        nav.setContentsMargins(0, 0, 0, 0)
+        nav.addWidget(button("◀", lambda: self.step_photo(-1)))
+        self.crop_count = label("", "note", wrap=False)
+        nav.addWidget(self.crop_count, 1, Qt.AlignmentFlag.AlignCenter)
+        nav.addWidget(button("▶", lambda: self.step_photo(1)))
+        box.addWidget(self.crop_nav)
         self.fmt = Choice("Format", [(k, v[0]) for k, v in core.FORMATS.items()], "quer", 2)
         self.fmt.changed.connect(lambda v: self._crop_set("format", v))
         box.addWidget(self.fmt)
@@ -171,10 +243,7 @@ class Window(QMainWindow):
         self.angle = slider(-20, 20, 0)  # halbe Grad
         self.angle.valueChanged.connect(lambda v: self._crop_set("angle", v / 2))
         box.addWidget(self.angle)
-        row2 = QHBoxLayout()
-        row2.addWidget(button("Neu aufnehmen", lambda: self.go(0), "outline"))
-        row2.addWidget(button("Übernehmen", lambda: self.go(2), "primary"))
-        box.addLayout(row2)
+        box.addWidget(button("Zurück zur Auswahl", self.back_to_gallery, "outline"))
         box.addStretch()
         return page
 
@@ -182,18 +251,48 @@ class Window(QMainWindow):
         page, row = self._page()
         left = QVBoxLayout()
         self.preview = Picture("#dcdce2")
-        self.preview.setMinimumWidth(300)
+        self.preview.setMinimumSize(260, 200)
         left.addWidget(self.preview, 1)
+        nav = QHBoxLayout()
+        nav.addWidget(button("◀", lambda: self.step_photo(-1)))
         self.sheet_info = label("", "note")
-        left.addWidget(self.sheet_info)
+        nav.addWidget(self.sheet_info, 1)
+        nav.addWidget(button("▶", lambda: self.step_photo(1)))
+        left.addLayout(nav)
         row.addLayout(left, 1)
 
-        side, box = panel(300)
+        self.hint = label("", "warn")
+        self.go_button = button("Drucken", self.output, "primary")
+        side, box = panel(360, [self.hint, self.go_button])
         row.addWidget(side)
-        box.addWidget(label("Drucken", "title"))
-        self.do_print = QCheckBox("Foto drucken")
+        self.do_print = QCheckBox("Fotos drucken")
         self.do_print.setChecked(True)
         box.addWidget(self.do_print)
+        self.do_mail = QCheckBox("Fotos per E-Mail senden")
+        box.addWidget(self.do_mail)
+        self.tab = Choice("Optionen", [(0, "Druck"), (1, "E-Mail")], 0, 2)
+        box.addWidget(self.tab)
+        options = [QWidget(), QWidget()]
+        boxes = []
+        for widget in options:
+            widget.setObjectName("inner")
+            inner = QVBoxLayout(widget)
+            inner.setContentsMargins(0, 0, 0, 0)
+            inner.setSpacing(10)
+            boxes.append(inner)
+            box.addWidget(widget)
+        options[1].hide()
+        self.tab.changed.connect(lambda v: [w.setVisible(i == v) for i, w in enumerate(options)])
+        self.do_mail.clicked.connect(lambda on: self._open_tab(1) if on else None)
+
+        box = boxes[0]
+        box.addWidget(label("Abzüge vom gezeigten Foto", "heading"))
+        self.copies = QSpinBox()
+        self.copies.setRange(0, 18)
+        self.copies.valueChanged.connect(self._set_copies)
+        box.addWidget(self.copies)
+        self.paper_label = label("", "note")
+        box.addWidget(self.paper_label)
         self.layout_choice = Choice("Gestaltung", list(core.LAYOUTS.items()), "voll", 1)
         self.layout_choice.changed.connect(lambda _: self._update_preview())
         box.addWidget(self.layout_choice)
@@ -202,28 +301,19 @@ class Window(QMainWindow):
         self.caption.setMaxLength(40)
         self.caption.textChanged.connect(lambda _: self._update_preview())
         box.addWidget(self.caption)
-        self.marks = QCheckBox("Auf Postkarte mit Schnittmarken")
+        self.marks = QCheckBox("Kleine Formate auf Postkarte mit Schnittmarken")
         self.marks.toggled.connect(lambda _: self._update_preview())
         box.addWidget(self.marks)
-        box.addWidget(label("Exemplare", "heading"))
-        self.copies = QSpinBox()
-        self.copies.setRange(1, 18)
-        box.addWidget(self.copies)
-        self.paper_label = label("", "note")
-        box.addWidget(self.paper_label)
-        box.addStretch()
 
-        self.hint = label("", "warn")
-        self.go_button = button("Drucken", self.output, "primary")
-        side, box = panel(340, [self.hint, self.go_button])
-        row.addWidget(side)
-        box.addWidget(label("Per E-Mail senden", "title"))
-        self.do_mail = QCheckBox("Foto per E-Mail senden")
-        box.addWidget(self.do_mail)
+        box = boxes[1]
         box.addWidget(label("Empfänger (mehrere mit Komma)", "heading"))
         self.recipients = QLineEdit()
         self.recipients.setPlaceholderText("name@beispiel.de")
         box.addWidget(self.recipients)
+        self.consent = QCheckBox("Einverständnis liegt vor")
+        self.consent.setToolTip("Die fotografierten Personen sind mit dem Versand einverstanden.")
+        box.addWidget(self.consent)
+        box.addWidget(label("Die fotografierten Personen sind mit dem Versand einverstanden.", "note"))
         box.addWidget(label("Betreff", "heading"))
         self.subject = QLineEdit()
         box.addWidget(self.subject)
@@ -235,11 +325,7 @@ class Window(QMainWindow):
         box.addWidget(self.mail_size)
         self.attach = Choice("Anhang", [("cut", "Zugeschnitten"), ("orig", "Original"), ("both", "Beides")], "cut", 1)
         box.addWidget(self.attach)
-        self.consent = QCheckBox("Einverständnis liegt vor")
-        self.consent.setToolTip("Die fotografierten Personen sind mit dem Versand einverstanden.")
-        box.addWidget(self.consent)
-        box.addWidget(label("Die fotografierten Personen sind mit dem Versand einverstanden.", "note"))
-        box.addStretch()
+        side.layout().itemAt(0).widget().widget().layout().addStretch()
         for signal in (self.do_print.toggled, self.do_mail.toggled, self.consent.toggled,
                        self.recipients.textChanged):
             signal.connect(lambda _=None: self._check_output())
@@ -263,32 +349,191 @@ class Window(QMainWindow):
         box.addWidget(self.drop_button)
         box.addStretch()
         box.addWidget(button("Nochmal drucken oder senden", lambda: self.go(2), "outline"))
-        box.addWidget(button("Nächstes Foto", self.next_photo, "primary"))
+        box.addWidget(button("Fertig, nächste Fotos", self.next_photo, "primary"))
         return page
 
     # ---------- Ablauf ----------
+    def selected(self) -> list:
+        return [p for p in self.photos if p.selected]
+
+    def camera_mode(self) -> bool:
+        """Fotografiert wird an der Kamera (beim Ordner geht es nicht anders)."""
+        return self.settings.capture_mode == "kamera" or not self.camera.has_shutter
+
     def go(self, index):
-        if index in (1, 2) and self.photo is None:
+        if index == 1 and self.current is None:
+            index = 0
+        if index == 2 and not self.selected():
             index = 0
         if index == 3 and self.stack.currentIndex() != 3:
             index = self.stack.currentIndex()
+        if self.stack.currentIndex() == 1 and self.current:
+            self.current.save()
         self.countdown.stop() if hasattr(self, "countdown") else None
         self.view.overlay = ""
         self.shoot_button.setEnabled(self.camera.has_shutter and not self.busy)
         if index != 0 and hasattr(self.camera, "stop_live") and not self.busy:
             run_bg(self.camera.stop_live)
+        if index == 0:
+            self._capture_layout()
+        if index == 1:
+            self._load_crop()
         if index == 2:
-            self.result = core.cut(self.photo, self.crop_view.crop)
-            self.marks.setVisible(self.crop_view.crop.format in ("karte", "quad"))
-            self._update_preview()
-            self._check_output()
+            chosen = self.selected()
+            if self.current not in chosen:
+                self.current = chosen[0]
+            self.marks.setVisible(any(p.crop.format in ("karte", "quad") for p in chosen))
+            self._load_output()
         self._show(index)
 
     def _show(self, index):
         self.stack.setCurrentIndex(index)
         for i, b in enumerate(self.step_buttons):
             b.setChecked(i == index)
-            b.setEnabled(i == index or i == 0 or (i < 3 and self.photo is not None))
+            b.setEnabled(i == index or i == 0 or (i == 1 and self.current is not None)
+                         or (i == 2 and bool(self.selected())))
+
+    def set_mode(self, value):
+        self._remember(capture_mode=value)
+        self.countdown.stop()
+        self.view.overlay = ""
+        self.show_gallery = False
+        if value == "kamera" and hasattr(self.camera, "stop_live"):
+            run_bg(self.camera.stop_live)
+        self._capture_layout()
+
+    def toggle_gallery(self):
+        self.show_gallery = not self.show_gallery
+        self._capture_layout()
+
+    def back_to_gallery(self):
+        self.show_gallery = True
+        self.go(0)
+
+    def _capture_layout(self):
+        by_camera = self.camera_mode()
+        listing = by_camera or self.show_gallery
+        self.mode.set_value("kamera" if by_camera else "pc")
+        self.mode.group.button(0).setEnabled(self.camera.has_shutter)
+        self.source_stack.setCurrentIndex(1 if listing else 0)
+        self.pc_controls.setVisible(not listing)
+        self.gallery_controls.setVisible(listing)
+        self.gallery_button.setVisible(not by_camera)
+        self.shoot_button.setVisible(not listing)
+        self.next_button.setVisible(listing)
+        self.test_shot.setVisible(by_camera and isinstance(self.camera, camera.TestCamera))
+        if listing:
+            self.fresh = 0
+        self._gallery_info()
+
+    def _gallery_info(self):
+        count = len(self.photos)
+        if self.show_gallery and not self.camera_mode():
+            self.gallery_button.setText("Zurück zum Live-Bild")
+        else:
+            self.gallery_button.setText(f"Fotoauswahl ({count})" + (f", {self.fresh} neu" if self.fresh else ""))
+        chosen = self.selected()
+        sheets = sum(p.copies for p in chosen)
+        self.next_button.setText(f"Weiter ({len(chosen)} Foto{'s' if len(chosen) != 1 else ''})"
+                                 if chosen else "Fotos antippen")
+        self.next_button.setEnabled(bool(chosen))
+        item = self.grid_list.currentItem()
+        self.item_copies.setEnabled(item is not None)
+        self.edit_button.setEnabled(item is not None)
+        if item:
+            self.item_copies.blockSignals(True)
+            self.item_copies.setValue(item.data(Qt.ItemDataRole.UserRole).copies)
+            self.item_copies.blockSignals(False)
+        if self.camera_mode():
+            problem = getattr(self.camera, "problem", "")
+            if problem:
+                text = problem
+            elif not self.camera.has_shutter:
+                text = "An der Kamera auslösen. Neue Bilder im überwachten Ordner erscheinen hier."
+            else:
+                text = "An der Kamera auslösen, die Fotos erscheinen hier. Kabel angeschlossen lassen."
+        else:
+            text = ""
+        if chosen:
+            text = f"{text}\n{len(chosen)} gewählt, {sheets} Abzüge.".strip()
+        self.camera_hint.setText(text)
+
+    # ---------- Fotoauswahl ----------
+    def _caption_for(self, photo):
+        mark = f"✓ {photo.copies}×" if photo.selected else ""
+        done = " · gedruckt" if photo.printed else ""
+        return f"{mark}{done}".strip(" ·") or " "
+
+    def _add_item(self, photo):
+        try:
+            small = gallery.preview(photo.original, 360)
+        except Exception:
+            self.photos.remove(photo)
+            return None
+        item = QListWidgetItem(QIcon(QPixmap.fromImage(printing.to_qimage(small))), self._caption_for(photo))
+        item.setData(Qt.ItemDataRole.UserRole, photo)
+        item.setSizeHint(QSize(196, 172))
+        self.grid_list.insertItem(0, item)  # das neueste zuerst
+        return item
+
+    def _items(self):
+        return [self.grid_list.item(i) for i in range(self.grid_list.count())]
+
+    def _refresh_items(self):
+        for item in self._items():
+            item.setText(self._caption_for(item.data(Qt.ItemDataRole.UserRole)))
+
+    def _selection_changed(self):
+        changed = False
+        for item in self._items():
+            photo = item.data(Qt.ItemDataRole.UserRole)
+            changed |= photo.selected != item.isSelected()
+            photo.selected = item.isSelected()
+        if changed:  # anderer Auftrag: Einverständnis neu bestätigen
+            self.consent.setChecked(False)
+            self.printed_now.clear()
+            self.do_print.setChecked(True)
+        self._refresh_items()
+        self._gallery_info()
+
+    def _select_only(self, photo):
+        self.grid_list.blockSignals(True)
+        for item in self._items():
+            item.setSelected(item.data(Qt.ItemDataRole.UserRole) is photo)
+        self.grid_list.blockSignals(False)
+        self._selection_changed()
+
+    def _set_item_copies(self, value):
+        item = self.grid_list.currentItem()
+        if item:
+            photo = item.data(Qt.ItemDataRole.UserRole)
+            photo.copies = value
+            photo.save()
+            self._refresh_items()
+            self._gallery_info()
+
+    def _edit_item(self, item):
+        if item is None:
+            return
+        item.setSelected(True)  # was bearbeitet wird, gehört zur Auswahl
+        self.current = item.data(Qt.ItemDataRole.UserRole)
+        self.go(1)
+
+    def step_photo(self, step):
+        chosen = self.selected()
+        if not chosen:
+            return
+        if self.stack.currentIndex() == 1:
+            self.current.save()
+        index = chosen.index(self.current) if self.current in chosen else 0
+        self.current = chosen[(index + step) % len(chosen)]
+        if self.stack.currentIndex() == 1:
+            self._load_crop()
+        else:
+            self._load_output()
+
+    def accept_crop(self):
+        self.go(2)
 
     def _apply_settings(self):
         s = self.settings
@@ -302,9 +547,7 @@ class Window(QMainWindow):
         self.view.set_image(None)
         self.view.message = ""
         self.shown_problem = ""
-        if not self.camera.has_shutter:
-            self.view.message = ("Bitte an der Kamera auslösen. Neue Bilder im überwachten "
-                                 "Ordner werden automatisch übernommen.")
+        self._capture_layout()
         self._update_status()
 
     def _update_status(self):
@@ -341,8 +584,14 @@ class Window(QMainWindow):
             previous = self.camera
             self.camera = camera.create_camera(self.settings)
             run_bg(lambda: self._release_camera(previous))
+        if old.archive_folder != self.settings.archive_folder:
+            self.grid_list.clear()
+            self.photos = gallery.load_recent(self.settings)
+            self.current = None
+            for photo in list(self.photos):
+                self._add_item(photo)
         self._apply_settings()
-        self._check_output()
+        self.go(self.stack.currentIndex() if self.stack.currentIndex() != 3 else 0)
 
     # ---------- Kamera ----------
     def _release_camera(self, cam):
@@ -352,7 +601,8 @@ class Window(QMainWindow):
             cam.stop_live()
 
     def _live_tick(self):
-        if self.live_busy or self.busy or self.stack.currentIndex() != 0 or not self.camera.has_shutter:
+        if (self.live_busy or self.busy or self.stack.currentIndex() != 0 or self.camera_mode()
+                or self.show_gallery):
             return
         self.live_busy = True
         cam = self.camera
@@ -378,14 +628,62 @@ class Window(QMainWindow):
         run_bg(cam.live_frame, show, lambda _: setattr(self, "live_busy", False))
 
     def _idle_tick(self):
-        if hasattr(self.camera, "idle") and not self.busy and self.stack.currentIndex() != 0:
+        if (hasattr(self.camera, "idle") and not self.busy and not self.camera_mode()
+                and (self.stack.currentIndex() != 0 or self.show_gallery)):
             run_bg(self.camera.idle, None, lambda _: None)
 
+    def _tether_tick(self):
+        """Sucher-Modus: Bilder der Kamera abholen, egal welche Seite offen ist."""
+        if (self.tether_busy or self.busy or not self.camera_mode()
+                or not hasattr(self.camera, "tether")):
+            return
+        self.tether_busy = True
+        cam = self.camera
+
+        def done(_):
+            self.tether_busy = False
+            problem = getattr(cam, "problem", "")
+            if cam is self.camera and problem != self.shown_problem:
+                self.shown_problem = problem
+                self._gallery_info()
+                self._update_status()
+
+        run_bg(cam.tether, done, done)
+
     def _watch_tick(self):
-        if hasattr(self.camera, "poll") and not self.busy and self.stack.currentIndex() in (0, 3):
+        if not hasattr(self.camera, "poll") or self.busy:
+            return
+        for _ in range(5):
             path = self.camera.poll()
-            if path:
-                self.take(path)
+            if not path:
+                break
+            if self.add_photo(path) and not self.camera_mode() and not self.show_gallery:
+                self.fresh += 1
+            self._gallery_info()
+            self._show(self.stack.currentIndex())
+
+    def add_photo(self, path: Path):
+        """Foto archivieren und in die Auswahl stellen (ohne die Seite zu wechseln)."""
+        try:
+            return self._store(path)
+        except Exception as e:
+            self.show_error(f"Das Foto konnte nicht übernommen werden: {e}")
+            return None
+
+    def _store(self, path: Path):
+        photo = gallery.add(self.settings, path)
+        self.photos.append(photo)
+        self._add_item(photo)
+        return photo
+
+    def _recover(self):
+        """Nach einem Absturz liegen gebliebene Kamerabilder übernehmen."""
+        folder = core.data_dir() / "eingang"
+        for path in sorted(folder.glob("eos_*.jpg")) if folder.is_dir() else []:
+            try:
+                self._store(path)
+            except Exception:  # unlesbar: beiseitelegen statt bei jedem Start zu melden
+                path.replace(path.with_suffix(".defekt"))
 
     def _set_camera(self, what, value):
         if self.camera.has_controls:
@@ -442,47 +740,69 @@ class Window(QMainWindow):
 
         run_bg(self.camera.capture, done, failed)
 
+    def _capture_test(self):
+        self.add_photo(self.camera.capture())
+        self._gallery_info()
+
     def open_photo(self):
         if self.busy:
             return
         self.countdown.stop()
-        path, _ = QFileDialog.getOpenFileName(self, "Foto öffnen", str(self.settings.archive_path()),
-                                              "Bilder (*.jpg *.jpeg *.png)")
-        if path:
-            self.take(Path(path))
-        else:
-            self.view.overlay = ""
-            self.shoot_button.setEnabled(self.camera.has_shutter)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Fotos öffnen", str(self.settings.archive_path()),
+                                                "Bilder (*.jpg *.jpeg *.png)")
+        if len(paths) == 1:
+            self.take(Path(paths[0]))
+            return
+        added = [p for p in (self.add_photo(Path(x)) for x in paths) if p]
+        for item in self._items():
+            if item.data(Qt.ItemDataRole.UserRole) in added:
+                item.setSelected(True)
+        if added:
+            self.show_gallery = True
+        self.view.overlay = ""
+        self.shoot_button.setEnabled(self.camera.has_shutter)
+        self._capture_layout()
 
     def take(self, path: Path):
-        """Foto archivieren, laden und zum Zuschnitt wechseln."""
-        try:
-            stored = core.archive_original(self.settings, path)
-            photo = core.load_image(stored)
-        except Exception as e:
-            self.show_error(f"Das Foto konnte nicht übernommen werden: {e}")
+        """Ein neues Foto: nur dieses auswählen und zum Zuschnitt wechseln."""
+        photo = self.add_photo(path)
+        if photo is None:
             return
-        self.original, self.photo = stored, photo
-        self.proxy = photo.copy()
-        self.proxy.thumbnail((1600, 1600))
-        self.crop_view.crop = core.Crop(format="hoch" if photo.height > photo.width else "quer")
-        self.fmt.set_value(self.crop_view.crop.format)
-        self.style.set_value("orig")
-        for s, value in ((self.zoom, 100), (self.angle, 0)):
-            s.blockSignals(True)
-            s.setValue(value)
-            s.blockSignals(False)
-        self.zoom_label.setText("Zoom 1,0-fach")
-        self.angle_label.setText("Gerade richten 0°")
+        self._new_order()
+        self._select_only(photo)
+        self.current = photo
+        self.go(1)
+
+    def _new_order(self):
         self.recipients.clear()
         self.subject.setText(self.settings.subject)
         self.body.setPlainText(self.settings.mail_text)
         self.consent.setChecked(False)
-        self.copies.setValue(1)
         self.do_print.setChecked(True)
         self.do_mail.setChecked(False)
+        self.printed_now.clear()
+
+    def _load_crop(self):
+        photo = self.current
+        try:
+            self.proxy = gallery.preview(photo.original, 1600)
+        except Exception as e:
+            self.show_error(f"Das Foto konnte nicht geladen werden: {e}")
+            return
+        c = self.crop_view.crop = photo.crop
+        self.fmt.set_value(c.format)
+        self.style.set_value(c.style)
+        for s, value in ((self.zoom, round(c.zoom * 100)), (self.angle, round(c.angle * 2))):
+            s.blockSignals(True)
+            s.setValue(value)
+            s.blockSignals(False)
+        self.zoom_label.setText(f"Zoom {c.zoom:.1f}-fach".replace(".", ","))
+        self.angle_label.setText(f"Gerade richten {c.angle:g}°".replace(".", ","))
+        chosen = self.selected()
+        self.crop_nav.setVisible(len(chosen) > 1)
+        if photo in chosen:
+            self.crop_count.setText(f"Foto {chosen.index(photo) + 1} von {len(chosen)}")
         self._render_crop()
-        self.go(1)
 
     def _crop_set(self, name, value):
         setattr(self.crop_view.crop, name, value)
@@ -503,30 +823,64 @@ class Window(QMainWindow):
         self.crop_view.set_image(printing.to_qimage(shown))
 
     # ---------- Ausgabe ----------
-    def _sheet(self):
-        fmt = self.crop_view.crop.format
-        sheet = core.render_sheet(self.result, fmt, self.layout_choice.value(), self.caption.text())
+    def _open_tab(self, index):
+        self.tab.set_value(index)
+        self.tab.changed.emit(index)
+
+    def _sheet(self, photo, result):
+        """Druckblatt, Papierformat und ob randlos gedruckt wird."""
+        fmt = photo.crop.format
+        sheet = core.render_sheet(result, fmt, self.layout_choice.value(), self.caption.text())
         if fmt in ("karte", "quad") and self.marks.isChecked():
-            return core.on_postcard(sheet), "quer"
-        return sheet, fmt
+            return core.on_postcard(sheet), "quer", False
+        return sheet, fmt, True
+
+    def _load_output(self):
+        try:
+            self.proxy = gallery.preview(self.current.original, 1600)
+        except Exception as e:
+            self.show_error(f"Das Foto konnte nicht geladen werden: {e}")
+            return
+        self.copies.blockSignals(True)
+        self.copies.setValue(self.current.copies)
+        self.copies.blockSignals(False)
+        self._update_preview()
+        self._check_output()
+
+    def _set_copies(self, value):
+        if self.current:
+            self.current.copies = value
+            self.current.save()
+            self.printed_now.discard(self.current)
+            self._refresh_items()
+            self._update_preview()
+            self._check_output()
 
     def _update_preview(self):
         self.caption.setVisible(self.layout_choice.value() == "text")
-        if self.result is None:
+        if self.current is None or self.proxy is None or not self.selected():
             return
-        sheet, fmt = self._sheet()
+        sheet, fmt, _ = self._sheet(self.current, core.cut(self.proxy, self.current.crop))
         small = sheet.copy()
         small.thumbnail((1000, 1000))
         self.preview.set_image(printing.to_qimage(small))
+        chosen = self.selected()
         _, w, h = core.FORMATS[fmt]
-        self.sheet_info.setText(f"Papier {w} × {h} mm, 300 dpi")
-        self.paper_label.setText(f"Noch etwa {self.settings.paper_left} Blätter in der Kassette")
+        place = chosen.index(self.current) + 1 if self.current in chosen else 1
+        again = ", schon einmal gedruckt" if self.current.printed else ""
+        self.sheet_info.setText(f"Foto {place} von {len(chosen)} · {w} × {h} mm{again}")
+        total = sum(p.copies for p in chosen)
+        left = self.settings.paper_left
+        warn = " Bitte Papier nachlegen." if total > min(left, 18) else ""
+        self.paper_label.setText(f"Zusammen {total} Blätter, noch etwa {left} im Vorrat.{warn}")
 
     def _check_output(self):
         printing_on, mailing = self.do_print.isChecked(), self.do_mail.isChecked()
         hint = ""
         if not printing_on and not mailing:
             hint = "Bitte Drucken oder E-Mail auswählen."
+        elif printing_on and not any(p.copies for p in self.selected()):
+            hint = "Bei allen Fotos stehen 0 Abzüge."
         elif mailing and mail.sender_problem(self.settings):
             hint = mail.sender_problem(self.settings)
         elif mailing and not mail.parse_recipients(self.recipients.text()):
@@ -540,47 +894,69 @@ class Window(QMainWindow):
 
     def output(self):
         self.go_button.setEnabled(False)
-        try:
-            sheet, fmt = self._sheet()
-            folder = self.original.parent
-            stamp = f"{datetime.now():%H%M%S}"
-            edited = folder / f"bearbeitet_{stamp}.jpg"
-            self.result.save(edited, quality=95)
-        except Exception as e:
-            self.show_error(f"Speichern fehlgeschlagen: {e}")
-            self._check_output()
-            return
+        chosen = self.selected()
+        printing_on, mailing = self.do_print.isChecked(), self.do_mail.isChecked()
+        which, size = self.attach.value(), self.mail_size.value()
+        stamp = f"{datetime.now():%H%M%S}"
         self.print_state.setText("")
         self.mail_state.setText("")
-        problem = False
-        mailing = self.do_mail.isChecked()
-        if self.do_print.isChecked():
+        problem = ""
+        print_note, sheets, attachments, shown = "", 0, [], None
+        for photo in chosen:  # immer nur ein großes Bild im Speicher
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
             try:
-                copies = self.copies.value()
-                borderless = not (self.marks.isChecked() and self.crop_view.crop.format in ("karte", "quad"))
-                self.print_state.setText(printing.print_sheet(self.settings, sheet, fmt, copies, borderless))
+                full = core.load_image(photo.original)
+                result = core.cut(full, photo.crop)
+                result.save(photo.original.parent / f"bearbeitet_{stamp}.jpg", quality=95)
+                sheet, fmt, borderless = self._sheet(photo, result)
+                if mailing:
+                    for kind, image, wanted in (("zugeschnitten", result, which in ("cut", "both")),
+                                                ("original", full, which in ("orig", "both"))):
+                        if wanted:
+                            path = photo.original.parent / f"mail_{kind}_{stamp}.jpg"
+                            core.mail_image(image, size).save(path, quality=90)
+                            attachments.append(path)
             except Exception as e:
-                problem = True
-                self.print_state.setText(f"Nicht gedruckt: {e}")
+                self.show_error(f"Speichern fehlgeschlagen: {e}")
+                self._check_output()
+                return
+            if shown is None:
+                shown = sheet.copy()
+                shown.thumbnail((1400, 1400))
+            if printing_on and photo.copies and photo not in self.printed_now and not problem:
+                try:
+                    print_note = printing.print_sheet(self.settings, sheet, fmt, photo.copies, borderless)
+                except Exception as e:
+                    problem = f"Nicht alles gedruckt: {e}"
+                else:
+                    self.printed_now.add(photo)  # beim Wiederholen überspringen
+                    sheets += photo.copies
+                    if not self.settings.test_mode:
+                        photo.printed += photo.copies
+                        photo.save()
+                        self._remember(paper_left=max(0, self.settings.paper_left - photo.copies))
+        if printing_on:
+            if problem:
+                self.print_state.setText(f"{sheets} Blätter übergeben. {problem}")
             else:
+                self.print_state.setText(f"{sheets} Blätter. {print_note}")
                 self.do_print.setChecked(False)  # nicht versehentlich doppelt
-                if not self.settings.test_mode:
-                    self._remember(paper_left=max(0, self.settings.paper_left - copies))
+                self.printed_now.clear()
         if self.caption.text() != self.settings.caption:
             self._remember(caption=self.caption.text())
         if mailing:
             try:
-                self._queue_mail(folder, stamp)
+                self._queue_mail(attachments)
                 self.do_mail.setChecked(False)
                 self.mail_state.setText("E-Mail wird gesendet …")
                 self.send_outbox()
             except Exception as e:
                 problem = True
                 self.mail_state.setText(f"E-Mail nicht vorbereitet: {e}")
+        self._refresh_items()
         self.done_title.setText("Bitte prüfen" if problem else "Fertig")
-        small = sheet.copy()
-        small.thumbnail((1400, 1400))
-        self.done_view.set_image(printing.to_qimage(small))
+        if shown is not None:
+            self.done_view.set_image(printing.to_qimage(shown))
         self._show(3)
 
     def _remember(self, **changes):
@@ -592,21 +968,13 @@ class Window(QMainWindow):
             with open(core.data_dir() / "fehler.log", "a", encoding="utf-8") as f:
                 f.write(traceback.format_exc())
 
-    def _queue_mail(self, folder: Path, stamp: str):
-        images = []
-        which, size = self.attach.value(), self.mail_size.value()
-        sources = []
-        if which in ("cut", "both"):
-            sources.append(("zugeschnitten", self.result))
-        if which in ("orig", "both"):
-            sources.append(("original", self.photo))
-        for name, image in sources:
-            path = folder / f"mail_{name}_{stamp}.jpg"
-            core.mail_image(image, size).save(path, quality=90)
-            images.append(path)
-        for to in mail.parse_recipients(self.recipients.text()):  # je Empfänger eine Mail
-            self.outbox.add(to, self.subject.text(), self.body.toPlainText(), images,
-                            self.settings.test_mode)
+    def _queue_mail(self, attachments: list[Path]):
+        batches = gallery.mail_batches(attachments)
+        for to in mail.parse_recipients(self.recipients.text()):  # je Empfänger eigene Mails
+            for number, images in enumerate(batches, 1):
+                part = f" (Teil {number} von {len(batches)})" if len(batches) > 1 else ""
+                self.outbox.add(to, self.subject.text() + part, self.body.toPlainText(), images,
+                                self.settings.test_mode)
 
     def send_outbox(self):
         if self.sending or not self.outbox.items():
@@ -677,8 +1045,12 @@ class Window(QMainWindow):
             self._outbox_buttons()
 
     def next_photo(self):
-        self.photo = self.proxy = self.result = self.original = None
+        """Auftrag abschließen: Auswahl und Empfänger leeren, die Fotos bleiben."""
+        self.grid_list.clearSelection()
+        self.current = self.proxy = None
+        self._new_order()
         self.crop_view.set_image(None)
+        self.show_gallery = False
         self.go(0)
 
     # ---------- Updates ----------
@@ -742,15 +1114,22 @@ class Window(QMainWindow):
     def eventFilter(self, obj, event):
         """Leertaste löst aus, auch wenn gerade ein Knopf ausgewählt ist."""
         if (event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Space
-                and QApplication.activeWindow() is self and self.stack.currentIndex() == 0):
+                and QApplication.activeWindow() is self and self.stack.currentIndex() == 0
+                and self.source_stack.currentIndex() == 0):
             if not event.isAutoRepeat():
                 self.shoot()
             return True
         return super().eventFilter(obj, event)
 
+    def resizeEvent(self, event):
+        self.title.setVisible(event.size().width() >= 1150)  # schmale Bildschirme
+        super().resizeEvent(event)
+
     def closeEvent(self, event):
-        self.live.stop()
-        self.idle.stop()
+        if self.stack.currentIndex() == 1 and self.current:
+            self.current.save()
+        for timer in (self.live, self.idle, self.tether, self.watch):
+            timer.stop()
         self.hide()  # das Trennen der Kamera kann ein paar Sekunden dauern
         self._release_camera(self.camera)
         super().closeEvent(event)

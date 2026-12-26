@@ -4,8 +4,8 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QSpinBox,
-                               QTabWidget, QVBoxLayout, QWidget)
+                               QFormLayout, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit,
+                               QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from . import mail, printing
 from .core import Settings
@@ -18,7 +18,6 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.original = settings
         self.setWindowTitle("Einstellungen")
-        self.setMinimumWidth(620)
         box = QVBoxLayout(self)
         tabs = QTabWidget()
         box.addWidget(tabs)
@@ -114,6 +113,14 @@ class SettingsDialog(QDialog):
         save.setMinimumWidth(180)
         buttons.addWidget(save)
         box.addLayout(buttons)
+        self._fit_screen()
+
+    def _fit_screen(self):
+        """Nie größer als der Bildschirm; die Knopfzeile unten bleibt immer sichtbar."""
+        screen = (self.parentWidget() or self).screen().availableGeometry()
+        width, height = min(720, screen.width() - 40), min(760, screen.height() - 60)
+        self.resize(width, height)
+        self.setMaximumHeight(screen.height() - 40)
 
     def ask_update(self):
         self.wants_update = True
@@ -121,9 +128,15 @@ class SettingsDialog(QDialog):
 
     def _tab(self, tabs, title) -> QFormLayout:
         page = QWidget()
+        page.setObjectName("inner")
         form = QFormLayout(page)
         form.setSpacing(10)
-        tabs.addTab(page, title)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        scroll = QScrollArea()  # auf kleinen Monitoren scrollt der Inhalt
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        tabs.addTab(scroll, title)
         return form
 
     def _folder(self, form, title, value) -> QLineEdit:
