@@ -304,11 +304,17 @@ def removable_drives() -> list[str]:
 
 def save_for_printer(folder: Path, sheets) -> int:
     """Druckblätter als JPEG ablegen, die der SELPHY direkt vom Stick drucken kann."""
-    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    now = datetime.now()
+    stamp, taken = f"{now:%Y%m%d-%H%M%S}", f"{now:%Y:%m:%d %H:%M:%S}"
     count = 0
     for count, sheet in enumerate(sheets, 1):
         path = folder / f"FOTO_{stamp}_{count:02d}.jpg"
-        sheet.convert("RGB").save(path, quality=95, dpi=(300, 300))
+        # der SELPHY erwartet Exif-JPEGs, sonst zeigt er beim Stick nur ein Fragezeichen
+        exif = Image.Exif()
+        exif.update({0x010F: "Fotostation", 0x0110: "Fotostation", 0x0112: 1, 0x0132: taken})
+        exif.get_ifd(0x8769).update({0x9000: b"0220", 0x9003: taken, 0xA001: 1,
+                                     0xA002: sheet.width, 0xA003: sheet.height})
+        sheet.convert("RGB").save(path, quality=95, dpi=(300, 300), exif=exif)
     return count
 
 

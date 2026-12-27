@@ -49,7 +49,8 @@ FOTOSTATION - Anleitung
      Streifen, den Wert "Randlos vergrößern um" anpassen.
 
    Drucken ohne Windows (Notlösung, wenn Windows den Drucker nicht erkennt):
-   - USB-Stick in den PC stecken. Unter "Ausgeben" auf "Für den Drucker auf
+   - Der SELPHY braucht einen Stick mit USB-C-Stecker (Format FAT32 oder
+     exFAT). Den Stick in den PC stecken. Unter "Ausgeben" auf "Für den Drucker auf
      USB-Stick speichern" klicken und den Stick wählen.
    - Gespeichert wird je ein Bild für jedes gewählte Foto mit mindestens
      1 Abzug, so zugeschnitten und gestaltet wie beim Drucken.
