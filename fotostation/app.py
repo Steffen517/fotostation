@@ -310,7 +310,10 @@ class Window(QMainWindow):
         self.hint = label("", "warn")
         self.test_note = label("", "testmode")
         self.go_button = button("Drucken", self.output, "primary")
-        side, box = panel(360, [self.test_note, self.hint, self.go_button])
+        self.stick_button = button("Für den Drucker auf USB-Stick speichern", self.save_to_stick)
+        self.stick_state = label("", "note")
+        side, box = panel(360, [self.test_note, self.hint, self.go_button, self.stick_button,
+                                self.stick_state])
         row.addWidget(side)
         self.do_print = QCheckBox("Fotos drucken")
         self.do_print.setChecked(True)
@@ -1055,6 +1058,7 @@ class Window(QMainWindow):
         self.copies.blockSignals(True)
         self.copies.setValue(self.current.copies)
         self.copies.blockSignals(False)
+        self.stick_state.setText("")
         self._update_preview()
         self._check_output()
 
@@ -1101,6 +1105,7 @@ class Window(QMainWindow):
         self.hint.setText(hint)
         self._show_test_note(printing_on, mailing)
         self.go_button.setEnabled(not hint)
+        self.stick_button.setEnabled(any(p.copies for p in self.selected()))
         self.go_button.setText("Drucken und senden" if printing_on and mailing
                                else "Senden" if mailing else "Drucken")
 
@@ -1109,6 +1114,29 @@ class Window(QMainWindow):
                 else "Keine E-Mail" if mailing else "Kein Druck")
         self.test_note.setText(f"Testmodus: {what}. In den Einstellungen abschalten.")
         self.test_note.setVisible(self.settings.test_mode)
+
+    def save_to_stick(self):
+        """Ohne Windows-Drucker: Druckblätter auf einen Stick, gedruckt wird am SELPHY."""
+        chosen = [p for p in self.selected() if p.copies]
+        if not chosen:
+            return
+        drives = core.removable_drives()
+        folder = QFileDialog.getExistingDirectory(self, "USB-Stick wählen", drives[0] if drives else "")
+        if not folder:
+            return
+        self.stick_state.setText("Wird gespeichert …")
+        self.stick_button.setEnabled(False)
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        try:  # immer nur ein großes Bild im Speicher
+            count = core.save_for_printer(Path(folder), (
+                self._sheet(p, core.cut(core.load_image(p.original), p.crop))[0] for p in chosen))
+        except Exception as e:
+            self.stick_state.setText("")
+            self.show_error(f"Speichern auf dem Stick fehlgeschlagen: {e}")
+        else:
+            files = "1 Bild" if count == 1 else f"{count} Bilder"
+            self.stick_state.setText(f"{files} gespeichert. Stick jetzt sicher entfernen.")
+        self.stick_button.setEnabled(True)
 
     def output(self):
         self.go_button.setEnabled(False)

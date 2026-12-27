@@ -291,6 +291,27 @@ def mail_image(photo: Image.Image, size_key: str) -> Image.Image:
     return out
 
 
+def removable_drives() -> list[str]:
+    """Eingesteckte Wechseldatenträger (nur Windows)."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    mask = ctypes.windll.kernel32.GetLogicalDrives()
+    roots = [f"{chr(65 + i)}:\\" for i in range(26) if mask >> i & 1]
+    # 2 = Wechseldatenträger; leere Kartenleser gibt es nicht als Pfad
+    return [r for r in roots if ctypes.windll.kernel32.GetDriveTypeW(r) == 2 and os.path.exists(r)]
+
+
+def save_for_printer(folder: Path, sheets) -> int:
+    """Druckblätter als JPEG ablegen, die der SELPHY direkt vom Stick drucken kann."""
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    count = 0
+    for count, sheet in enumerate(sheets, 1):
+        path = folder / f"FOTO_{stamp}_{count:02d}.jpg"
+        sheet.convert("RGB").save(path, quality=95, dpi=(300, 300))
+    return count
+
+
 def new_job_folder(s: Settings) -> Path:
     now = datetime.now()
     base = s.archive_path() / now.strftime("%Y-%m-%d")

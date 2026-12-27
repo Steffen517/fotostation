@@ -48,6 +48,15 @@ FOTOSTATION - Anleitung
    - Wird beim randlosen Druck zu viel abgeschnitten oder bleibt ein weißer
      Streifen, den Wert "Randlos vergrößern um" anpassen.
 
+   Drucken ohne Windows (Notlösung, wenn Windows den Drucker nicht erkennt):
+   - USB-Stick in den PC stecken. Unter "Ausgeben" auf "Für den Drucker auf
+     USB-Stick speichern" klicken und den Stick wählen.
+   - Gespeichert wird je ein Bild für jedes gewählte Foto mit mindestens
+     1 Abzug, so zugeschnitten und gestaltet wie beim Drucken.
+   - Stick sicher entfernen, am SELPHY einstecken und dort drucken. Anzahl und
+     randlos stellt man am Drucker ein.
+   - Diese Blätter zählt das Programm nicht beim Papiervorrat mit.
+
 5. Kamera (Canon EOS 600D)
    Weg A - direkt über USB (empfohlen, kein Zusatzprogramm):
      - Kamera per USB direkt am PC anschließen (ohne Hub), einschalten.
